@@ -1,0 +1,16 @@
+include README.md LICENSE LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_NOTICES.md
+include CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md
+include pyproject.toml requirements.lock setup.ps1 .env.example
+include Start*.cmd
+recursive-include src/flowpilot *.py
+recursive-include tests *.py
+recursive-include scripts *.py
+recursive-include third_party/licenses *
+include docs/ARCHITECTURE.md docs/INSTALLATION.md docs/CONFIGURATION.md
+include docs/DEVELOPMENT.md docs/TROUBLESHOOTING.md docs/RELEASE.md docs/RELEASE_READINESS.md
+prune runtime
+prune dist
+prune build
+prune .venv
+prune .git
+global-exclude __pycache__ *.py[cod] *.log *.bak

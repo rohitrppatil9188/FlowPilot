@@ -1,0 +1,32 @@
+name: Bug report
+description: Report an ordinary defect with a sanitized reproduction.
+body:
+  - type: markdown
+    attributes:
+      value: "For vulnerabilities follow SECURITY.md privately. Do not attach credentials, personal recordings or unreviewed logs/screenshots."
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: FlowPilot version/commit, Windows/Python versions, selected planner and CLI version.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Prefer an owned disposable fixture. Include only sanitized command text.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: Distinguish dispatched input from an independently observed effect.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Checks and sanitized errors
+      description: Describe what was actually run and any missing-model, login or accessibility limitation.

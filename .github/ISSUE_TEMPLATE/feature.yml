@@ -1,0 +1,21 @@
+name: Feature request
+description: Propose a bounded capability or usability improvement.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and intended user outcome
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior and alternatives
+      description: Explain how the capability generalizes without a fixed app workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Permissions, privacy and verification
+      description: What authority would it need and how could we verify it on owned fixtures?

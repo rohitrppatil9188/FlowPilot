@@ -1,0 +1,14 @@
+FlowPilot's original source code and documentation are available, at your
+option, under either of the following licenses:
+
+  * MIT, in LICENSE-MIT
+  * Apache License, Version 2.0, in LICENSE-APACHE
+
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Copyright (c) 2026 Rohit
+
+This choice covers only material the FlowPilot authors have authority to
+license. Third-party software and notices retain their own terms; see
+THIRD_PARTY_NOTICES.md and third_party/licenses/. External services, accounts,
+model access, operating-system components and product trademarks are excluded.
