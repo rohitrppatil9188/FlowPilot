@@ -158,9 +158,9 @@ class FileTools:
 
     def copy(self, source, destination):
         src = self.boundary.resolve(source, operation="copy")
-        dst = self.boundary.resolve(destination, allow_root=True, operation="copy")
-        if dst.is_dir():
-            dst = self.boundary.resolve(dst / src.name, operation="copy")
+        cand_dst = self.boundary._candidate_path(destination, operation="copy")
+        if cand_dst.is_dir():
+            dst = self.boundary.resolve(cand_dst / src.name, operation="copy")
         else:
             dst = self.boundary.resolve(destination, operation="copy")
         if src.is_dir():
@@ -179,9 +179,9 @@ class FileTools:
 
     def move(self, source, destination):
         src = self.boundary.resolve(source, operation="move")
-        dst = self.boundary.resolve(destination, allow_root=True, operation="move")
-        if dst.is_dir():
-            dst = self.boundary.resolve(dst / src.name, operation="move")
+        cand_dst = self.boundary._candidate_path(destination, operation="move")
+        if cand_dst.is_dir():
+            dst = self.boundary.resolve(cand_dst / src.name, operation="move")
         else:
             dst = self.boundary.resolve(destination, operation="move")
         if dst.exists():

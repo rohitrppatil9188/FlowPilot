@@ -169,8 +169,11 @@ class Engine:
                     cur_dir = None
 
             def _expand(val):
-                head = val.replace("\\", "/").split("/", 1)[0].lower()
-                if head in aliases or Path(val).is_absolute():
+                parts = val.replace("\\", "/").split("/", 1)
+                base = aliases.get(parts[0].lower())
+                if base is not None:
+                    return str(base / parts[1]) if len(parts) == 2 and parts[1] else str(base)
+                if Path(val).is_absolute():
                     return val
                 if cur_dir is not None:
                     return str(Path(cur_dir) / val)
@@ -179,11 +182,10 @@ class Engine:
             src_exp = _expand(src_raw)
             dst_exp = _expand(dst_raw)
             raw_paths.append(src_exp)
-            # If destination is an existing directory, grant both the directory (for allow_root check)
-            # and the concrete target child (dst / src.name).
+            # If destination is an existing directory (including a drive root like D:/ or alias like Desktop),
+            # ONLY check/grant the concrete target child (dst / src.name), NEVER the root itself.
             dst_candidate = Path(dst_exp)
             if dst_candidate.is_absolute() and dst_candidate.is_dir():
-                raw_paths.append(str(dst_candidate))
                 raw_paths.append(str(dst_candidate / Path(src_exp).name))
             else:
                 raw_paths.append(dst_exp)
@@ -191,7 +193,7 @@ class Engine:
         needed = []
         for raw_path in raw_paths:
             try:
-                boundary.resolve(raw_path, allow_root=(step.kind in ("copy", "move") and Path(raw_path).is_dir()), operation=step.kind)
+                boundary.resolve(raw_path, operation=step.kind)
                 continue
             except PathBoundaryError as exc:
                 if exc.code != "outside_roots":

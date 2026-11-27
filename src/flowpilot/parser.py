@@ -566,21 +566,45 @@ class CommandParser:
         m = match(r"(?:delete|recycle) (?:file |folder )?(.+)")
         if m:
             return intent("delete", path=normalize_folder_destination(m[1]))
-        m = match(r"(copy|move) (?!mouse\b|the mouse\b)(?:the )?(?:file |folder )?(.+?) from (.+?) to (.+)")
+        def _clean_item_name(raw):
+            raw_s = raw.strip()
+            if _starts_with_quote(raw_s) and _ends_with_quote(raw_s):
+                return unquote(raw_s)
+            val = re.sub(r"^(?:the\s+)?(?:folder|file)\s+", "", raw_s, flags=re.I)
+            val = re.sub(r"\s+(?:folder|file)$", "", val, flags=re.I)
+            return val.strip()
+
+        def _clean_dest(raw):
+            raw_s = raw.strip()
+            if _starts_with_quote(raw_s) and _ends_with_quote(raw_s):
+                return normalize_folder_destination(unquote(raw_s))
+            if KNOWN_FOLDER.fullmatch(raw_s) or re.fullmatch(r"(?:the\s+)?[a-z](?::)?\s+drive(?:[\\/].*)?", raw_s, re.I):
+                return normalize_folder_destination(raw_s)
+            nested = re.fullmatch(r"(.+?)\s+(?:in|on|inside|under)\s+(.+)", raw_s, re.I)
+            if nested and _is_folder_location(nested[2]):
+                parent = normalize_folder_destination(nested[2]).rstrip("/")
+                child = _clean_item_name(nested[1]).strip("\\/")
+                if child:
+                    return f"{parent}/{child}"
+            val = re.sub(r"^(?:the\s+)?(?:folder|file)\s+", "", raw_s, flags=re.I)
+            val = re.sub(r"\s+(?:folder|file)$", "", val, flags=re.I)
+            return normalize_folder_destination(val.strip())
+
+        m = match(r"(copy|move) (?!mouse\b|the mouse\b)(.+?) (?:from|in|inside) (.+?) (?:to|into) (.+)")
         if m:
-            src_root = normalize_folder_destination(m[3]).rstrip("/")
-            src_name = unquote(m[2]).strip("\\/")
+            src_root = _clean_dest(m[3]).rstrip("/")
+            src_name = _clean_item_name(m[2]).strip("\\/")
             return intent(
                 m[1].lower(),
                 source=f"{src_root}/{src_name}",
-                destination=normalize_folder_destination(m[4]),
+                destination=_clean_dest(m[4]),
             )
-        m = match(r"(copy|move|rename) (?!mouse\b|the mouse\b)(?:the )?(?:file |folder )?(.+?) to (.+)")
+        m = match(r"(copy|move|rename) (?!mouse\b|the mouse\b)(.+?) (?:to|into) (.+)")
         if m:
             return intent(
                 m[1].lower(),
-                source=normalize_folder_destination(m[2]),
-                destination=normalize_folder_destination(m[3]),
+                source=_clean_dest(m[2]),
+                destination=_clean_dest(m[3]),
             )
         m = match(r"(?:set |change )?(?:the )?(?:speaker |audio |sound )?(?:volume|sound|audio)(?: to)? (\d{1,3})(?: ?%| percent)?")
         if m and int(m[1]) <= 100:

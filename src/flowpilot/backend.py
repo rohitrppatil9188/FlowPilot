@@ -538,9 +538,9 @@ class WindowsBackend:
                     args[k] = str(Path(cur_dir) / raw_val)
         for key in file_keys:
             if key == "destination" and kind in ("copy", "move"):
-                resolved_dst = self.boundary.resolve(args[key], allow_root=True, operation=kind)
-                if resolved_dst.is_dir():
-                    resolved_dst = self.boundary.resolve(resolved_dst / Path(args["source"]).name, operation=kind)
+                cand_dst = self.boundary._candidate_path(args[key], operation=kind)
+                if cand_dst.is_dir():
+                    resolved_dst = self.boundary.resolve(cand_dst / Path(args["source"]).name, operation=kind)
                 else:
                     resolved_dst = self.boundary.resolve(args[key], operation=kind)
                 args[key] = str(resolved_dst)
