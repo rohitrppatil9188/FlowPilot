@@ -88,6 +88,7 @@ def test_managed_browser_local_fixture(tmp_path):
         server.server_close()
 
 
+@pytest.mark.browser
 def test_dead_context_relaunches_instead_of_failing_forever(tmp_path):
     from flowpilot.browser import BrowserTools
 

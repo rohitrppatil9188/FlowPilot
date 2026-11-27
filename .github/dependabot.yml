@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # WinRT projections are pinned to 3.2.1 across pyproject.toml, requirements.lock,
+      # and third_party/licenses/pywinrt-3.2.1-upstream-LICENSE.
+      - dependency-name: "winrt-*"
   - package-ecosystem: github-actions
     directory: /
     schedule:
