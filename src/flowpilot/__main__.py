@@ -116,7 +116,11 @@ def main():
         return
     config = Config.load()
     if args.planner:
-        config = replace(config, planner_provider=args.planner)
+        config = replace(
+            config,
+            planner_provider=args.planner,
+            **({"planner_enabled": False} if args.planner == "none" else {}),
+        )
     if args.browser_only:
         config = replace(config, browser_only=True, planner_provider="none", planner_enabled=False)
     if args.diagnose or args.live_jev:

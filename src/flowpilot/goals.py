@@ -106,26 +106,84 @@ def _freeze(value):
     return (type(value).__name__, repr(value))
 
 
+_ACTIONABLE_CONTROL_TYPES = frozenset({
+    "Button", "MenuItem", "ListItem", "Edit", "ComboBox", "TabItem",
+    "RadioButton", "CheckBox", "TreeItem", "Hyperlink", "ToggleButton", "DataItem",
+})
+
+
+def _stem_tokens(text):
+    return {t[:-1] if len(t) > 3 and t.endswith("s") else t for t in text.split()}
+
+
+def _control_relevance(control, public_goal, current=None):
+    """Rank controls matching the active target/label/tokens first so long lists never truncate the target."""
+    name = _normalize(control.get("name", ""))
+    if not name:
+        return (3, 0, 0)
+    expected = _normalize(str(getattr(current, "expected", "") or ""))
+    req_label = _normalize(str((getattr(current, "binding", None) or {}).get("requested_label", "") or ""))
+    norm_goal = _normalize(public_goal)
+    name_tokens = set(name.split())
+    name_stems = _stem_tokens(name)
+    if expected and (name == expected or f" {expected} " in f" {name} "):
+        return (0, -len(expected.split()), len(name))
+    if expected:
+        exp_tokens = set(expected.split())
+        if exp_tokens and exp_tokens.issubset(name_tokens):
+            return (0, -len(exp_tokens), len(name))
+        overlap = len(exp_tokens & name_tokens)
+        if overlap:
+            return (1, -overlap, len(name))
+    # For setting_value steps (e.g. "Change the model to GPT 5.4"), keep searchable picker inputs
+    # like "Search models" in Tier 0 so Jev always sees the filter box in controls[:20].
+    if getattr(current, "kind", None) == "setting_value" and control.get("type") in ("Edit", "ComboBox"):
+        goal_stems = _stem_tokens(norm_goal) | _stem_tokens(req_label)
+        if ({"search", "filter"} & name_tokens) or (name_stems & goal_stems):
+            return (0, -1, len(name))
+    if req_label and (name == req_label or f" {req_label} " in f" {name} "):
+        return (1, -len(req_label.split()), len(name))
+    if _mentioned(control.get("name", ""), public_goal):
+        return (1, -len(name.split()), len(name))
+    goal_stems = _stem_tokens(norm_goal)
+    shared = len(goal_stems & name_stems)
+    if shared:
+        return (2, -shared, len(name))
+    return (3, 0, 0)
+
+
 def _unquoted_field_values(context, current=None):
-    """Extract explicit unquoted search/field values for Jev-only mode when no quoted payloads exist."""
-    if context.payloads:
-        return ()
-    text = (getattr(current, "text", None) or context.public_goal or "").strip().rstrip(".!?")
-    if not text:
-        return ()
-    # Truncate trailing multi-step clauses if current requirement wasn't already split.
-    text = re.split(r"\s+(?:and\s+then|and|then)\s+|[,;]", text, maxsplit=1, flags=re.I)[0].strip()
-    for pattern in (
-        r"\bfill\s+(?:the\s+)?[^,;]+?\s+with\s+(.+?)$",
-        r"\b(?:type|write|enter)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?[^,;]+?(?:\s+(?:field|box|bar|input|search|editor))?$",
-        r"\b(?:search(?:\s+for)?|find)\s+(?:the\s+)?(.+?)(?:\s+(?:in|on)\s+(?:the\s+)?[^,;]+)?$",
+    """Extract explicit unquoted search/field values for Jev-only mode."""
+    values = []
+    # If active step is a setting_value (e.g. "Change the model to GPT 5.4"), allow filtering
+    # searchable dropdown boxes (like OpenCode's model search input) with the requested value,
+    # even if another step in the same command has quoted payloads.
+    if (
+        current is not None
+        and getattr(current, "kind", None) == "setting_value"
+        and isinstance(getattr(current, "expected", None), str)
     ):
-        m = re.search(pattern, text, re.I)
-        if m:
-            candidate = m.group(1).strip(" \"'.,!?")
-            if 1 <= len(candidate) <= 120:
-                return (candidate,)
-    return ()
+        expected = current.expected.strip()
+        if 1 <= len(expected) <= 120 and expected not in context.payloads:
+            values.append(expected)
+    if context.payloads:
+        return tuple(values[:3])
+    text = (getattr(current, "text", None) or context.public_goal or "").strip().rstrip(".!?")
+    if text:
+        # Truncate trailing multi-step clauses if current requirement wasn't already split.
+        text = re.split(r"\s+(?:and\s+then|and|then)\s+|[,;]", text, maxsplit=1, flags=re.I)[0].strip()
+        for pattern in (
+            r"\bfill\s+(?:the\s+)?[^,;]+?\s+with\s+(.+?)$",
+            r"\b(?:type|write|enter)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?[^,;]+?(?:\s+(?:field|box|bar|input|search|editor))?$",
+            r"\b(?:search(?:\s+for)?|find)\s+(?:the\s+)?(.+?)(?:\s+(?:in|on)\s+(?:the\s+)?[^,;]+)?$",
+        ):
+            m = re.search(pattern, text, re.I)
+            if m:
+                candidate = m.group(1).strip(" \"'.,!?")
+                if 1 <= len(candidate) <= 120 and candidate not in values:
+                    values.append(candidate)
+                break
+    return tuple(values[:3])
 
 
 class GoalCandidates:
@@ -257,12 +315,26 @@ class GoalCandidates:
                     and previous.get("_foreground_before") == observation.foreground):
                 before = {tuple(rid) for rid in previous.get("_control_ids_before", ())}
                 revealed = [c for c in controls if tuple(c.get("runtime_id", ())) not in before and not c.get("window_chrome")]
-                if before and revealed:
+                has_actionable = any(
+                    c.get("enabled", True) and (c.get("patterns") or c.get("type") in _ACTIONABLE_CONTROL_TYPES)
+                    for c in revealed
+                )
+                if before and has_actionable:
                     self.filtered_controls = len(controls) - len(revealed)
                     controls = revealed
         unquoted = _unquoted_field_values(context, current)
+        public_filters = (
+            {current.expected.strip()}
+            if (
+                current is not None
+                and getattr(current, "kind", None) == "setting_value"
+                and isinstance(getattr(current, "expected", None), str)
+                and current.expected.strip() not in context.payloads
+            )
+            else set()
+        )
         payloads = [p for p in context.payloads if p and p not in parameters] + [
-            u for u in unquoted if u and u not in parameters and u not in context.payloads
+            val for val in unquoted if val and val not in parameters and val not in context.payloads
         ]
         if managed and observation.browser.get("controls"):
             self.backend.browser.begin_candidates()
@@ -272,10 +344,11 @@ class GoalCandidates:
                 base = {"label": control["name"], "_append_bindings": True}
                 if control.get("role") in ("textbox", "combobox"):
                     for payload in payloads:
-                        bind(Intent("browser_fill", {**base, "text": payload}))
+                        extra = {"_public_filter": True} if payload in public_filters else {}
+                        bind(Intent("browser_fill", {**base, "text": payload, **extra}))
                 else:
                     bind(Intent("browser_click", base))
-        controls = sorted(controls, key=lambda c: not _mentioned(c.get("name", ""), context.public_goal))
+        controls = sorted(controls, key=lambda c: _control_relevance(c, context.public_goal, current))
         for control in controls:
             if not observation.foreground or not control.get("runtime_id") or not control.get("enabled", True):
                 continue
@@ -285,7 +358,8 @@ class GoalCandidates:
                     base = {"runtime_id": list(rid)}
                     if operation == "set_value":
                         for payload in payloads:
-                            bind(Intent(operation, {**base, "text": payload}))
+                            extra = {"_public_filter": True} if payload in public_filters else {}
+                            bind(Intent(operation, {**base, "text": payload, **extra}))
                     elif operation == "set_toggle":
                         if control.get("checked") in (0, 1):
                             for state in (False, True):
@@ -303,12 +377,14 @@ class GoalCandidates:
                 return action.target_hwnd == observation.foreground and tuple(metadata.get("runtime_id", ())) == expected_rid
             if control.get("type") in ("Edit", "ComboBox"):
                 for payload in payloads:
-                    bind(Intent("fill_field", {"label": control["name"], "text": payload}), accept=exact)
+                    extra = {"_public_filter": True} if payload in public_filters else {}
+                    bind(Intent("fill_field", {"label": control["name"], "text": payload, **extra}), accept=exact)
             else:
                 bind(Intent("click", {"label": control["name"]}), accept=exact)
         if observation.foreground and not managed:
             for payload in payloads:
-                bind(Intent("type_text", {"text": payload}), accept=lambda a: a.target_hwnd == observation.foreground)
+                extra = {"_public_filter": True} if payload in public_filters else {}
+                bind(Intent("type_text", {"text": payload, **extra}), accept=lambda a: a.target_hwnd == observation.foreground)
             for amount in (3, -3):
                 bind(Intent("scroll", {"amount": amount}), accept=lambda a: a.target_hwnd == observation.foreground)
         for window in observation.windows:

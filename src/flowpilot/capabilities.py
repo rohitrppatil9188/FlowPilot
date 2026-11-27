@@ -45,7 +45,7 @@ ARGUMENT_SCHEMAS = MappingProxyType({
     "move": {"source": "path", "destination": "path"},
     "rename": {"source": "path", "destination": "path"},
     "browse": {"url": "url"}, "web_search": {"query": "query"},
-    "volume": {"level": "percentage"}, "wait": {"seconds": "seconds"},
+    "volume": {"level": "percentage"}, "brightness": {"level": "percentage"}, "wait": {"seconds": "seconds"},
     "mute": {"enabled": "boolean"}, "settings": {"page": "settings_page"},
     "open_location": {"location": "shell_location"}, "keys": {"keys": "chord"},
 })

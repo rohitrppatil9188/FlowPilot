@@ -9,21 +9,32 @@ from .browser import validate_url
 from .goals import GoalContext, _quoted
 from .models import AutomationError, Cancelled, StaleBinding
 
-_VERBS = r"(?:open|go|navigate|visit|click|press|fill|type|enter|select|choose|check|uncheck|scroll|search|switch|back|forward)"
+_VERBS = (
+    r"(?:open|go|navigate|visit|click|press|fill|type|enter|select|choose|check|uncheck|"
+    r"scroll|search|google|look\s+up|switch|back|forward|previous|next|refresh|reload|"
+    r"close\s+(?:this|the|current)\s+tab|(?:new|another)\s+tab|take\s+me|bring\s+up|pull\s+up|check\s+out|head\s+to)"
+)
 _URL = re.compile(r"(?:https?://|www\.)[^\s\"<>]+|\b[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?::\d+)?(?:/[^\s\"<>]*)?", re.I)
 
 
 _NON_BROWSER_STEP = re.compile(
-    r"^(?:(?:please|can\s+you|could\s+you|just)\s+)*("
+    r"^(?:(?:please|can\s+you|could\s+you|would\s+you|i\s+want\s+to|i'd\s+like\s+to|just)\s+)*("
     r"(?:take\s+(?:a\s+)?|capture\s+(?:a\s+|the\s+)?|grab\s+(?:a\s+)?|snap\s+(?:a\s+)?)?screen\s*shot$"
     r"|capture\s+(?:the\s+)?screen$"
     r"|(?:create|make)\s+(?:a\s+)?(?:new\s+)?folder\b"
-    r"|(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?\d+"
-    r"|volume\s+(?:up|down)(?:\s+by\s+\d+(?:\s*%| percent)?)?$"
-    r"|(?:increase|decrease|turn\s+up|turn\s+down|raise|lower)\s+(?:the\s+)?volume(?:\s+by\s+\d+(?:\s*%| percent)?)?$"
+    r"|(?:set\s+)?(?:the\s+)?(?:volume|sound|audio|brightness)\s+(?:to\s+)?\d+"
+    r"|(?:volume|sound|audio|brightness)\s+(?:up|down)(?:\s+by\s+\d+(?:\s*%| percent)?)?$"
+    r"|(?:increase|decrease|reduce|turn\s+up|turn\s+down|raise|lower|drop)\s+(?:the\s+)?(?:screen\s+)?(?:volume|sound|audio|brightness)(?:\s+by\s+\d+(?:\s*%| percent)?)?$"
+    r"|(?:dim|brighten)\s+(?:the\s+)?screen$"
+    r"|(?:make\s+(?:it\s+|the\s+screen\s+)?)(?:brighter|dimmer|louder|quieter)$"
     r"|(?:un)?mute(?:\s+(?:the\s+)?(?:volume|sound|audio))?$"
-    r"|open\s+(?:the\s+)?(?:windows\s+|display\s+|sound\s+|bluetooth\s+|wi-?fi\s+|network\s+|apps\s+|privacy\s+|update\s+|battery\s+|storage\s+)?settings$"
+    r"|(?:turn|switch|enable|disable)\s+(?:on\s+|off\s+)?(?:the\s+)?(?:wi-?fi|bluetooth|mobile\s+data|cellular|data|airplane\s+mode|flight\s+mode|hotspot)$"
+    r"|(?:open|show|go\s+to)\s+(?:the\s+)?(?:wi-?fi|bluetooth|mobile\s+data|cellular|airplane\s+mode|flight\s+mode|hotspot)$"
+    r"|open\s+(?:the\s+)?(?:windows\s+|display\s+|sound\s+|bluetooth\s+|wi-?fi\s+|network\s+|mobile\s+data\s+|cellular\s+|airplane\s+mode\s+|hotspot\s+|apps\s+|privacy\s+|update\s+|battery\s+|storage\s+)?settings$"
     r"|(?:open|go\s+to|navigate\s+to|show)\s+(?:the\s+)?[a-z](?::)?\s+drive$"
+    r"|fit\s+.+?\s+to\s+(?:the\s+)?screen$"
+    r"|make\s+.+?\s+full\s*screen$"
+    r"|full\s*screen\s+.+$"
     r"|(?:close|minimize|maximize|restore|quit|exit)\s+(?!this\s+tab\b|the\s+tab\b|current\s+tab\b|tab\b).+$"
     r")",
     re.I,
@@ -58,13 +69,46 @@ _KNOWN_WEB_SITES = {
     "perplexity": "https://www.perplexity.ai",
     "duckduckgo": "https://duckduckgo.com",
     "bing": "https://www.bing.com",
+    "chatgpt": "https://chatgpt.com",
+    "claude": "https://claude.ai",
+    "gemini": "https://gemini.google.com",
+    "notion": "https://www.notion.so",
+    "spotify": "https://open.spotify.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "huggingface": "https://huggingface.co",
+    "hugging face": "https://huggingface.co",
+    "hacker news": "https://news.ycombinator.com",
+    "arxiv": "https://arxiv.org",
 }
+_KNOWN_SITES_ALT = "|".join(re.escape(k) for k in sorted(_KNOWN_WEB_SITES, key=len, reverse=True))
+_CONVERSATIONAL_PREFIX = (
+    r"(?:(?:please|can\s+you|could\s+you|would\s+you|i\s+want\s+to|i'd\s+like\s+to|let's|help\s+me|just|hey)\s+)*"
+)
 _KNOWN_WEB_SITE_RE = re.compile(
-    r"^(?:(?:please|can\s+you|could\s+you|just)\s+)*(?:go\s+to|navigate\s+to|visit|open)\s+(?:the\s+)?("
-    + "|".join(re.escape(k) for k in sorted(_KNOWN_WEB_SITES, key=len, reverse=True))
-    + r")(?:\s+(?:website|site|page))?$",
+    r"^" + _CONVERSATIONAL_PREFIX
+    + r"(?:go\s+to|navigate\s+to|visit|open|take\s+me\s+to|bring\s+up|pull\s+up|check\s+out|head\s+to)\s+(?:the\s+)?("
+    + _KNOWN_SITES_ALT
+    + r")(?:\s+(?:website|site|page))?(?:\s+in\s+(?:a\s+)?(?:new|another)\s+tab)?$",
     re.I,
 )
+_SITE_SEARCH_RE = re.compile(
+    r"^" + _CONVERSATIONAL_PREFIX
+    + r"(?:search|look\s+up|find)\s+(?:on\s+)?(" + _KNOWN_SITES_ALT + r")\s+for\s+(.+)$",
+    re.I,
+)
+_NEW_TAB_BARE_RE = re.compile(
+    r"^" + _CONVERSATIONAL_PREFIX + r"(?:(?:open|go\s+to|start)\s+(?:a\s+)?)?(?:new|another)\s+tab"
+    r"(?:\s+(?:in|on)\s+(?:the\s+)?(?:browser|chrome))?$",
+    re.I,
+)
+_WEB_LOOKUP_RE = re.compile(
+    r"^" + _CONVERSATIONAL_PREFIX + r"(?:"
+    r"(?:go\s+to|navigate\s+to|visit|open|show(?:\s+me)?|see|find|look\s+up|take\s+me\s+to|bring\s+up|pull\s+up|check\s+out|head\s+to)\s+.+?\s+(?:website|site|web\s*page|webpage|online)"
+    r"|(?:google|look\s+up)\s+.+?"
+    r")(?:\s+in\s+(?:a\s+)?(?:new|another)\s+tab)?$",
+    re.I,
+)
+_EXPLICIT_WEB_SUFFIX_RE = re.compile(r"\s+(?:website|site|web\s*page|webpage|online)$", re.I)
 
 
 def browser_task(command, *, active=False, browser_only=False):
@@ -73,24 +117,40 @@ def browser_task(command, *, active=False, browser_only=False):
         return False
     if not browser_only and _has_non_browser_desktop_step(text):
         return False
-    if browser_only or re.match(r"^(?:please\s+)?(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\b", text, re.I):
+    if browser_only or re.match(r"^" + _CONVERSATIONAL_PREFIX + r"(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\b", text, re.I):
         return True
-    if re.match(r"^(?:please\s+)?(?:open|start|launch|use)\s+(?:(?:the|a)\s+)?(?:google chrome|chrome|browser)\b", text, re.I):
+    if re.match(r"^" + _CONVERSATIONAL_PREFIX + r"(?:open|start|launch|use)\s+(?:(?:the|a)\s+)?(?:google chrome|chrome|browser)\b", text, re.I):
         return True
-    if re.match(r"^(?:please\s+)?(?:search (?:the )?web|web search)\b", text, re.I):
+    if re.match(r"^" + _CONVERSATIONAL_PREFIX + r"(?:search (?:the )?web|web search)\b", text, re.I):
         return True
-    first = re.split(r"\b(?:and|then)\b|[,;]", text, maxsplit=1, flags=re.I)[0].strip()
+    parts = re.split(r"\b(?:and(?:\s+then)?|then|after\s+that)\b|[,;]", text, maxsplit=1, flags=re.I)
+    first = parts[0].strip().rstrip(".!?")
+    rest = parts[1].strip() if len(parts) > 1 else ""
     if re.search(r"\bin\s+(?:the\s+)?(?:browser|chrome)\b", first, re.I):
         return True
-    if re.match(r"^(?:please\s+)?(?:switch|go)\s+to\s+.+\s+tab\b", first, re.I):
+    if re.match(r"^" + _CONVERSATIONAL_PREFIX + r"(?:switch|go)\s+to\s+.+\s+tab\b", first, re.I):
         return True
-    if _KNOWN_WEB_SITE_RE.match(first):
+    if _NEW_TAB_BARE_RE.match(first):
+        if active:
+            return True
+        if rest and browser_task(rest, active=True):
+            return True
+    if _KNOWN_WEB_SITE_RE.match(first) or _SITE_SEARCH_RE.match(first):
+        return True
+    if _WEB_LOOKUP_RE.match(first):
         return True
     if _URL.match(first):
         return True
-    if _URL.search(first) and re.match(r"^(?:please\s+)?(?:go|open|navigate|visit|https?://|www\.)", first, re.I):
+    if _URL.search(first) and re.match(r"^" + _CONVERSATIONAL_PREFIX + r"(?:go|open|navigate|visit|take\s+me|pull\s+up|https?://|www\.)", first, re.I):
         return True
-    return bool(active and re.match(r"^(?:please\s+)?(?:click|press|fill|type|enter|select|choose|check|uncheck|scroll|switch|back|forward|go to|search)\b", text, re.I))
+    return bool(
+        active
+        and re.match(
+            r"^" + _CONVERSATIONAL_PREFIX + r"(?:(?:(?:open|go\s+to|start)\s+(?:a\s+)?)?(?:new|another)\s+tab(?:\s+(?:in|on)\s+(?:the\s+)?(?:browser|chrome))?$|close\s+(?:this|the|current)\s+tab$|click|press|fill|type|enter|select|choose|check|uncheck|scroll|switch|back|forward|previous\s+page|next\s+page|go\s+to|search|google|look\s+up|refresh|reload)\b",
+            text.rstrip(".!?"),
+            re.I,
+        )
+    )
 
 
 def normalized(text):
@@ -120,6 +180,7 @@ class BrowserStep:
     kind: str
     target: str = ""
     value: str = ""
+    web_lookup: bool = False
 
     def public(self):
         return {"kind": self.kind, "target": self.target, "has_user_text": bool(self.value)}
@@ -131,26 +192,64 @@ def browser_steps(command):
     masked = list(command)
     for start, end, _ in spans:
         masked[start:end] = "\x00" * (end - start)
-    cuts = list(re.finditer(r"(?:\b(?:and(?:\s+then)?|then|after that)\s+(?=" + _VERBS + r"\b)|[;\n])",
-                           "".join(masked), re.I))
+    raw_cuts = list(
+        re.finditer(
+            r"(?:,\s*(?:(?:and(?:\s+then)?|then|after\s+that)\s+)?(?=(?:(?:please|just)\s+)?" + _VERBS + r"\b)"
+            r"|\b(?:and(?:\s+then)?|then|after\s+that)\s+(?=(?:(?:please|just)\s+)?" + _VERBS + r"\b)"
+            r"|[;\n])",
+            "".join(masked),
+            re.I,
+        )
+    )
+    # Never split on a bare comma inside a free-text search/fill/type clause (e.g. "search for open source, back pain").
+    cuts = []
+    prev_end = 0
+    for cut in raw_cuts:
+        matched_sep = cut.group(0)
+        if matched_sep.lstrip().startswith(",") and not re.search(r"\b(?:and|then|after\s+that)\b", matched_sep, re.I):
+            segment_head = command[prev_end:cut.start()].strip()
+            segment_head = re.sub(r"^(?:please\s+|can you\s+|could you\s+)", "", segment_head, flags=re.I)
+            segment_head = re.sub(r"^(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\s*[:,]?\s*", "", segment_head, flags=re.I)
+            if re.match(r"^(?:search(?:\s+the)?(?:\s+web)?|web\s+search|google|look\s+up|fill|type|enter)\b", segment_head, re.I):
+                continue
+        cuts.append(cut)
+        prev_end = cut.end()
     ranges = zip([0, *(c.end() for c in cuts)], [*(c.start() for c in cuts), len(command)])
     result = []
     for start, end in ranges:
         source = command[start:end].strip(" ,")
         if not source:
             continue
-        text = re.sub(r"^(?:please\s+|can you\s+|could you\s+)", "", source, flags=re.I)
+        text = re.sub(r"^" + _CONVERSATIONAL_PREFIX, "", source, flags=re.I)
         text = re.sub(r"^(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\s*[:,]?\s*", "", text, flags=re.I)
-        text = re.sub(r"\s+(?:in|on)\s+(?:the\s+)?(?:browser|chrome)$", "", text, flags=re.I)
-        text = re.sub(r"^(?:please\s+|can you\s+|could you\s+)", "", text, flags=re.I)
+        text = re.sub(r"\s+(?:in|on)\s+(?:the\s+)?(?:browser|chrome)$", "", text.rstrip(".!?"), flags=re.I)
+        text = re.sub(r"^" + _CONVERSATIONAL_PREFIX, "", text, flags=re.I).strip()
+        open_in_new_tab = False
+        if re.search(r"\s+in\s+(?:a\s+)?(?:new|another)\s+tab$", text, re.I):
+            stripped = re.sub(r"\s+in\s+(?:a\s+)?(?:new|another)\s+tab$", "", text, flags=re.I).strip()
+            if stripped:
+                open_in_new_tab = True
+                text = stripped
         if re.fullmatch(r"(?:open|start|launch|use)(?:\s+(?:the|a))?\s+(?:chrome|browser|google chrome)", text, re.I) or not text:
             step = BrowserStep(source, "launch")
-        elif re.search(r"\b(?:new|another)\s+tab\b", text, re.I):
+        elif re.fullmatch(r"(?:(?:open|go\s+to|start)\s+(?:a\s+)?)?(?:new|another)\s+tab", text, re.I):
             step = BrowserStep(source, "new_tab")
-        elif re.match(r"^(?:go\s+)?(?:back|forward)\b", text, re.I):
-            step = BrowserStep(source, "forward" if re.search(r"\bforward\b", text, re.I) else "back")
-        elif re.match(r"^scroll\b", text, re.I):
-            step = BrowserStep(source, "scroll", value="up" if re.search(r"\bup\b", text, re.I) else "down")
+        elif re.fullmatch(r"close\s+(?:this|the|current)\s+tab", text, re.I):
+            step = BrowserStep(source, "close_tab")
+        elif re.fullmatch(r"(?:refresh|reload)(?:\s+(?:the\s+|this\s+)?page)?", text, re.I):
+            step = BrowserStep(source, "reload")
+        elif re.match(r"^(?:(?:go\s+)?(?:back|forward)|(?:go\s+to\s+(?:the\s+)?)?(?:previous|next)\s+page)\b", text, re.I):
+            step = BrowserStep(source, "forward" if re.search(r"\b(?:forward|next)\b", text, re.I) else "back")
+        elif re.match(r"^(?:scroll\b|(?:go\s+to|jump\s+to)\s+(?:the\s+)?(?:top|bottom)\b)", text, re.I):
+            if re.search(r"\btop\b", text, re.I):
+                direction = "top"
+            elif re.search(r"\bbottom\b", text, re.I):
+                direction = "bottom"
+            elif re.search(r"\bup\b", text, re.I):
+                direction = "up"
+            else:
+                direction = "down"
+            step = BrowserStep(source, "scroll", value=direction)
         elif re.fullmatch(r"(?:press|hit)\s+(?:enter|return)", text, re.I):
             step = BrowserStep(source, "submit")
         elif (found := re.match(r"^fill\s+(.+?)\s+with\s+(.+)$", text, re.I)):
@@ -163,6 +262,16 @@ def browser_steps(command):
             step = BrowserStep(source, found[1].lower(), _target(found[2]))
         elif re.match(r"^(?:switch\b|go\s+to\s+.+\s+tab\b)", text, re.I):
             step = BrowserStep(source, "switch_tab", _target(re.sub(r"^(?:switch|go)\s+(?:to\s+)?", "", text, flags=re.I)))
+        elif (site_search := _SITE_SEARCH_RE.match(text)):
+            site_url = validate_url(_KNOWN_WEB_SITES[site_search[1].casefold()])
+            if open_in_new_tab:
+                result.append(BrowserStep(source, "new_tab"))
+            result.append(BrowserStep(source, "navigate", value=site_url))
+            result.append(BrowserStep(source, "search", target="page", value=_literal(site_search[2])))
+            continue
+        elif (found := re.match(r"^(?:google|look\s+up)\s+(.+)$", text, re.I)):
+            query = _EXPLICIT_WEB_SUFFIX_RE.sub("", _literal(found[1]).rstrip(".!?")).strip()
+            step = BrowserStep(source, "search", target="web", value=query)
         elif (found := re.match(r"^(?:search(?:\s+the)?(?:\s+web)?|web search)(?:\s+for)?\s+(.+)$", text, re.I)):
             step = BrowserStep(source, "search", target="web" if re.search(r"\bweb\b", text, re.I) else "page",
                                value=_literal(found[1]))
@@ -174,15 +283,23 @@ def browser_steps(command):
             value = url.group().rstrip(".,!?)")
             step = BrowserStep(source, "navigate", value=validate_url(value if "://" in value else "https://" + value))
         else:
-            target = re.sub(r"^(?:go(?:\s+to)?|navigate(?:\s+to)?|visit|open)\s+", "", text, flags=re.I)
-            cleaned_target = _target(target)
+            explicit_web = bool(_EXPLICIT_WEB_SUFFIX_RE.search(text))
+            target = re.sub(
+                r"^(?:go(?:\s+to)?|navigate(?:\s+to)?|visit|open|show(?:\s+me)?|see|find|take\s+me\s+to|bring\s+up|pull\s+up|check\s+out|head\s+to)\s+",
+                "",
+                text,
+                flags=re.I,
+            )
+            cleaned_target = _target(_EXPLICIT_WEB_SUFFIX_RE.sub("", target))
             known_url = _KNOWN_WEB_SITES.get(cleaned_target.casefold())
             if known_url:
                 step = BrowserStep(source, "navigate", value=validate_url(known_url))
             else:
-                step = BrowserStep(source, "visit", cleaned_target)
+                step = BrowserStep(source, "visit", cleaned_target, web_lookup=explicit_web)
         if step.kind in ("visit", "click", "fill", "select", "switch_tab", "check", "uncheck") and not step.target:
             raise AutomationError("Name the browser control or destination in this step.")
+        if open_in_new_tab and step.kind in ("navigate", "visit", "search"):
+            result.append(BrowserStep(source, "new_tab"))
         result.append(step)
     if not result or len(result) > 20:
         raise AutomationError("Use between one and twenty ordered browser steps.")
@@ -245,7 +362,7 @@ class JevBrowserRunner:
                         raise AutomationError("Browser navigation has no effect proof; later steps remain unfinished.")
                 else:
                     lookup_url = None
-                    if step.kind == "visit" and getattr(self.page.page, "url", None) == "about:blank":
+                    if step.kind == "visit" and (step.web_lookup or getattr(self.page.page, "url", None) == "about:blank"):
                         result = self.page.navigate(self.search_template.format(query=quote_plus(step.target)), cancel)
                         if not result.verified:
                             raise AutomationError("Initial website search could not be verified.")
@@ -263,7 +380,7 @@ class JevBrowserRunner:
                         actions = state.pop("actions")
                         if not actions:
                             raise AutomationError("No supported browser controls currently advance this step.")
-                        exact = {"browser_submit", "browser_new_tab", "browser_back", "browser_forward", "browser_scroll"}
+                        exact = {"browser_submit", "browser_new_tab", "browser_close_tab", "browser_back", "browser_forward", "browser_reload", "browser_scroll"}
                         if len(actions) == 1 and actions[0].kind in exact:
                             action = actions[0]
                         else:

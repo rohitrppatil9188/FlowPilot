@@ -81,8 +81,8 @@ class BrowserPage(BrowserTools):
             raise AutomationError("Browser page is closed; open or navigate to a page first.")
         self._snapshot_id, self._scan_page, self._scan_url = uuid.uuid4().hex, self.page, self.page.url
         controls, headings, actions, self._tab_refs = [], [], [], {}
-        # Fast path: navigation/tab/scroll/submit steps never need a 15,000-node DOM snapshot walk.
-        if step.kind in ("new_tab", "back", "forward", "scroll"):
+        # Fast path: navigation/tab/scroll/reload/submit steps never need a 15,000-node DOM snapshot walk.
+        if step.kind in ("new_tab", "close_tab", "back", "forward", "reload", "scroll"):
             actions = [Action("b0", "browser_" + step.kind, {"_snapshot": self._snapshot_id,
                 "_direction": step.value, "label": step.kind}, "Browser " + step.kind + " " + step.value)]
             return {"url": "about:blank" if self.page.url == "about:blank" else self._public_url(self.page.url),
@@ -212,6 +212,18 @@ class BrowserPage(BrowserTools):
             self.page = self.context.new_page()
             self.page.bring_to_front()
             return Result(self.page in self.context.pages, "New browser tab verified")
+        if kind == "browser_close_tab":
+            open_pages = [p for p in self.context.pages if not p.is_closed()]
+            if len(open_pages) <= 1:
+                raise AutomationError("Cannot close the last remaining browser tab.")
+            before_count = len(open_pages)
+            closing = self.page
+            closing.close()
+            remaining = [p for p in self.context.pages if not p.is_closed()]
+            self.page = remaining[-1] if remaining else None
+            if self.page is not None:
+                self.page.bring_to_front()
+            return Result(closing.is_closed() and len(remaining) < before_count, "Closed browser tab verified")
         if kind == "browser_switch_tab":
             target, url = self._tab_refs[args["_tab"]]
             if target.is_closed() or target.url != url or target not in self.context.pages:
@@ -225,8 +237,25 @@ class BrowserPage(BrowserTools):
             self._wait_document(page, cancel)
             result = self._page_result(page, "Browser history destination verified", response.status if response else None)
             return Result(result.verified and page.url != previous, result.detail)
+        if kind == "browser_reload":
+            response = page.reload(wait_until="domcontentloaded", timeout=15000)
+            self._wait_document(page, cancel)
+            return self._page_result(page, "Browser page reload verified", response.status if response else None)
         if kind == "browser_scroll":
-            delta = -650 if args["_direction"] == "up" else 650
+            direction = args["_direction"]
+            if direction in ("top", "bottom"):
+                target_js = """(dir) => {
+                    const docEl = document.scrollingElement || document.documentElement;
+                    const beforeWin = window.scrollY;
+                    const beforeDoc = docEl ? docEl.scrollTop : 0;
+                    const y = dir === 'top' ? 0 : Math.max(docEl ? docEl.scrollHeight : 0, document.body ? document.body.scrollHeight : 0, 100000);
+                    window.scrollTo(0, y);
+                    if (docEl) docEl.scrollTop = y;
+                    return window.scrollY !== beforeWin || (docEl && docEl.scrollTop !== beforeDoc);
+                }"""
+                moved = page.evaluate(target_js, direction)
+                return Result(bool(moved), f"Browser scroll to {direction} verified")
+            delta = -650 if direction == "up" else 650
             state_js = """() => {
                 const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
                 const docEl = document.scrollingElement || document.documentElement;

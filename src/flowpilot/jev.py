@@ -70,9 +70,11 @@ def public_args(action):
 
 def local_texts(args):
     texts = []
+    is_public_filter = args.get("_public_filter") is True
     for key, value in args.items():
         if key == "text" and isinstance(value, str) and value:
-            texts.append(value)
+            if not is_public_filter:
+                texts.append(value)
         elif isinstance(value, Mapping):
             texts.extend(local_texts(value))
         elif isinstance(value, (tuple, list)):

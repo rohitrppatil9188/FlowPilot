@@ -78,12 +78,19 @@ class BrowserTools:
             )
             context = None
             try:
+                launch_kwargs = {
+                    "headless": self.headless,
+                    "accept_downloads": False,
+                }
+                if self.headless:
+                    launch_kwargs["viewport"] = {"width": 1200, "height": 800}
+                else:
+                    launch_kwargs["args"] = ["--start-maximized"]
+                    launch_kwargs["no_viewport"] = True
                 context = self.playwright.chromium.launch_persistent_context(
                     str(self.runtime / profile_dir),
                     **({"channel": candidate} if candidate else {}),
-                    headless=self.headless,
-                    accept_downloads=False,
-                    viewport={"width": 1200, "height": 800},
+                    **launch_kwargs,
                 )
                 context.set_default_timeout(5000)
                 context.on("response", self._record_navigation_response)

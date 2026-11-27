@@ -15,6 +15,13 @@ SETTINGS = {
     "bluetooth",
     "wifi",
     "wi-fi",
+    "mobile data",
+    "cellular",
+    "data",
+    "airplane mode",
+    "flight mode",
+    "hotspot",
+    "mobile hotspot",
     "network",
     "apps",
     "privacy",
@@ -40,17 +47,18 @@ KNOWN_FOLDER = re.compile(
     r"^(?:the |my )?(documents|downloads|desktop|pictures|videos|music)(?: folder)?([\\/].*)?$", re.I
 )
 VERBS = (
-    r"(?:open|launch|start|close|quit|exit|use|switch|focus|restore|write|type|enter|put|fill|send|"
+    r"(?:open|launch|start|close|shut|quit|exit|use|switch|focus|restore|write|type|enter|put|fill|send|"
     r"save|create|make|delete|recycle|erase|clear|wipe|empty|remove|copy|cut|paste|undo|redo|move|"
-    r"rename|click|double|right|scroll|press|hit|set|change|turn|toggle|mute|unmute|silence|"
-    r"increase|decrease|raise|lower|volume|louder|quieter|zoom|go|browse|search|find|look|take|"
-    r"capture|snap|grab|screenshot|screen\s+shot|load|browser|wait|pause|sleep|minimize|maximize|"
-    r"list|show|refresh|reload|reopen|select|quick\s+save|"
+    r"rename|click|double|right|scroll|press|hit|set|change|turn|toggle|enable|disable|mute|unmute|silence|"
+    r"increase|decrease|reduce|raise|lower|drop|boost|dim|brighten|volume|sound|audio|brightness|louder|quieter|brighter|dimmer|zoom|go|browse|search|find|look|take|"
+    r"capture|snap|grab|screenshot|screen\s+shot|load|browser|wait|pause|sleep|minimize|maximize|fit|full\s*screen|"
+    r"list|show|refresh|reload|reopen|select|pick|choose|bring|jump|quick\s+save|"
     r"(?:new|next|previous|prev)\s+(?:tab|window|file|document))\b"
 )
 _POLITE_PREFIX = re.compile(
     r"^(?:hey(?:\s+flowpilot)?,?\s+|please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+|"
-    r"will\s+you\s+|kindly\s+|just\s+|go\s+ahead\s+and\s+)+",
+    r"will\s+you\s+|i\s+want\s+you\s+to\s+|i\s+want\s+to\s+|i'd\s+like\s+to\s+|help\s+me\s+|"
+    r"kindly\s+|just\s+|go\s+ahead\s+and\s+)+",
     re.I,
 )
 _SCOPE_HEAD = re.compile(r"^(?:in|on|within|using)\s+.+$", re.I)
@@ -437,6 +445,9 @@ class CommandParser:
         m = match(r"(?:open|show|go to|navigate to) (?:the )?(?:this pc|my computer|computer)")
         if m:
             return intent("open_location", location="this pc")
+        m = match(r"(?:open|show|go to|navigate to) (?:the )?(wi-?fi|bluetooth|mobile data|cellular|airplane mode|flight mode|hotspot|mobile hotspot)")
+        if m:
+            return intent("settings", page=m[1].strip().lower())
         m = match(r"(?:go to|navigate to|show) (?:the )?(?:windows )?(.+?) settings")
         if m and m[1].strip().lower() in SETTINGS:
             return intent("settings", page=m[1].strip().lower())
@@ -480,7 +491,7 @@ class CommandParser:
             return intent(
                 "list_" + {"applications": "apps", "buttons": "controls"}.get(m[1].lower(), m[1].lower())
             )
-        m = match(r"(?:switch to|focus) (.+)")
+        m = match(r"(?:switch to|focus|go back to|bring up|jump to) (.+)")
         if m:
             target = _normalize_app_target(m[1])
             if target in _PRONOUN_TARGETS:
@@ -488,14 +499,23 @@ class CommandParser:
                 if not target:
                     raise ParseError("Name the window to focus, or open an app first.")
             return intent("focus_window", target=target)
-        m = match(r"(close|minimize|maximize|restore) (.+)")
+        m = match(r"fit (.+?) to (?:the )?screen|make (.+?) full ?screen|full ?screen (.+)")
+        if m:
+            target = _normalize_app_target(m[1] or m[2] or m[3])
+            if target in _PRONOUN_TARGETS:
+                target = _last_app_target(previous) or ""
+                if not target:
+                    raise ParseError("Name the window to maximize, or open an app first.")
+            return intent("maximize_window", target=target)
+        m = match(r"(close|shut|minimize|maximize|restore) (.+)")
         if m:
             target = _normalize_app_target(m[2])
             if target in _PRONOUN_TARGETS:
                 target = _last_app_target(previous) or ""
                 if not target:
                     raise ParseError("Name the window to act on, or open an app first.")
-            return intent(m[1].lower() + "_window", target=target)
+            verb = "close" if m[1].lower() == "shut" else m[1].lower()
+            return intent(verb + "_window", target=target)
         m = match(r'send (?:the )?(?:message )?"(.+)"(?: message)?')
         if m:
             return intent("send_message", text=m[1])
@@ -546,18 +566,27 @@ class CommandParser:
         m = match(r"(?:delete|recycle) (?:file |folder )?(.+)")
         if m:
             return intent("delete", path=normalize_folder_destination(m[1]))
-        m = match(r"(copy|move|rename) (?!mouse\b|the mouse\b)(.+?) to (.+)")
+        m = match(r"(copy|move) (?!mouse\b|the mouse\b)(?:the )?(?:file |folder )?(.+?) from (.+?) to (.+)")
+        if m:
+            src_root = normalize_folder_destination(m[3]).rstrip("/")
+            src_name = unquote(m[2]).strip("\\/")
+            return intent(
+                m[1].lower(),
+                source=f"{src_root}/{src_name}",
+                destination=normalize_folder_destination(m[4]),
+            )
+        m = match(r"(copy|move|rename) (?!mouse\b|the mouse\b)(?:the )?(?:file |folder )?(.+?) to (.+)")
         if m:
             return intent(
                 m[1].lower(),
                 source=normalize_folder_destination(m[2]),
                 destination=normalize_folder_destination(m[3]),
             )
-        m = match(r"(?:set )?(?:the )?volume(?: to)? (\d{1,3})(?: ?%| percent)?")
+        m = match(r"(?:set |change )?(?:the )?(?:speaker |audio |sound )?(?:volume|sound|audio)(?: to)? (\d{1,3})(?: ?%| percent)?")
         if m and int(m[1]) <= 100:
             return intent("volume", level=int(m[1]))
         m = match(
-            r"(?:volume up|(?:turn up|increase|raise) (?:the )?volume|(?:make (?:it |the volume )?)?louder)"
+            r"(?:(?:volume|sound|audio) up|(?:turn up|increase|raise|boost) (?:the )?(?:volume|sound|audio)|(?:make (?:it |the (?:volume|sound|audio) )?)?louder)"
             r"(?: by (\d{1,3})(?: ?%| percent)?)?"
         )
         if m:
@@ -565,13 +594,34 @@ class CommandParser:
             if 1 <= amount <= 100:
                 return intent("volume", delta=amount)
         m = match(
-            r"(?:volume down|(?:turn down|decrease|lower) (?:the )?volume|(?:make (?:it |the volume )?)?quieter)"
+            r"(?:(?:volume|sound|audio) down|(?:turn down|decrease|reduce|lower|drop) (?:the )?(?:volume|sound|audio)|(?:make (?:it |the (?:volume|sound|audio) )?)?quieter)"
             r"(?: by (\d{1,3})(?: ?%| percent)?)?"
         )
         if m:
             amount = int(m[1]) if m[1] else 10
             if 1 <= amount <= 100:
                 return intent("volume", delta=-amount)
+        m = match(r"(?:set |change )?(?:the )?(?:screen |display )?brightness(?: to)? (\d{1,3})(?: ?%| percent)?")
+        if m and int(m[1]) <= 100:
+            return intent("brightness", level=int(m[1]))
+        m = match(
+            r"(?:(?:screen |display )?brightness up|(?:turn up|increase|raise|boost) (?:the )?(?:screen |display )?brightness|"
+            r"brighten (?:the )?screen|(?:make (?:it |the (?:screen|display|brightness) )?)?brighter)"
+            r"(?: by (\d{1,3})(?: ?%| percent)?)?"
+        )
+        if m:
+            amount = int(m[1]) if m[1] else 15
+            if 1 <= amount <= 100:
+                return intent("brightness", delta=amount)
+        m = match(
+            r"(?:(?:screen |display )?brightness down|(?:turn down|decrease|reduce|lower|drop) (?:the )?(?:screen |display )?brightness|"
+            r"dim (?:the )?screen|(?:make (?:it |the (?:screen|display|brightness) )?)?dimmer)"
+            r"(?: by (\d{1,3})(?: ?%| percent)?)?"
+        )
+        if m:
+            amount = int(m[1]) if m[1] else 15
+            if 1 <= amount <= 100:
+                return intent("brightness", delta=-amount)
         if match(r"(?:mute|silence)(?: (?:the )?(?:volume|sound|audio))?|turn off (?:the )?(?:volume|sound|audio)"):
             return intent("mute", enabled=True)
         if match(r"unmute(?: (?:the )?(?:volume|sound|audio))?|turn on (?:the )?(?:volume|sound|audio)"):

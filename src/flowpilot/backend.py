@@ -171,7 +171,46 @@ class WindowsBackend:
             progress = getattr(self, "goal_progress", None)
             named = scoped_apps(context, catalog.snapshot(), progress)
             current = next((item for item in getattr(progress, "requirements", ()) if not item.verified), None)
-            if not named and current is not None and current.kind == "open_app":
+            if not named and current is not None and current.kind in ("open_app", "visit"):
+                # If File Explorer is currently focused and the requested target matches a real
+                # subfolder inside the open Explorer directory, observe that Explorer window
+                # instead of returning an empty observation (allows "Open test 3" inside D:\).
+                gui = getattr(self.native, "gui", None)
+                windows_fn = getattr(self.native, "windows", None)
+                fg = gui.GetForegroundWindow() if gui is not None else 0
+                raw_target = self.native.target
+                if raw_target and gui is not None and callable(getattr(gui, "IsWindow", None)) and not gui.IsWindow(raw_target):
+                    raw_target = 0
+                all_windows = list(windows_fn()) if callable(windows_fn) else []
+                shell_win = next(
+                    (
+                        w
+                        for w in all_windows
+                        if w.get("hwnd") == (raw_target or fg)
+                        and w.get("shell_folder") is True
+                        and w.get("folder_path")
+                    ),
+                    None,
+                )
+                if shell_win is None and fg and fg != raw_target:
+                    shell_win = next(
+                        (
+                            w
+                            for w in all_windows
+                            if w.get("hwnd") == fg
+                            and w.get("shell_folder") is True
+                            and w.get("folder_path")
+                        ),
+                        None,
+                    )
+                if shell_win is not None:
+                    from .arguments import _current_shell_folder_children
+
+                    probe = Observation(foreground=shell_win["hwnd"], windows=[shell_win])
+                    if _current_shell_folder_children(probe, current.text):
+                        observation = self.native.observe(query=context.command) if getattr(self, "_active_browser", None) else self.observe(query=context.command)
+                        observation.windows = [w for w in observation.windows if w.get("hwnd") == shell_win["hwnd"]]
+                        return observation
                 return Observation(notes=["Requested application has no exact discovered identity; no unrelated app was inspected."])
             if named:
                 windows = [window for window in self.native.windows()
@@ -201,7 +240,7 @@ class WindowsBackend:
 
     _NO_OBSERVATION_STEPS = frozenset({
         "open_app", "open_path", "open_location", "open_media", "find_local",
-        "volume", "mute", "settings", "mkdir", "copy", "move", "rename", "delete",
+        "volume", "brightness", "mute", "settings", "mkdir", "copy", "move", "rename", "delete",
         "wait", "wait_file", "screenshot", "browser_mode", "list_apps", "list_windows",
         "list_controls", "refresh_apps",
     })
@@ -421,6 +460,14 @@ class WindowsBackend:
             else (("source", "destination") if kind in ("copy", "move", "rename") else ())
         )
         for key in file_keys:
+            if key == "destination" and kind in ("copy", "move"):
+                resolved_dst = self.boundary.resolve(args[key], allow_root=True, operation=kind)
+                if resolved_dst.is_dir():
+                    resolved_dst = self.boundary.resolve(resolved_dst / Path(args["source"]).name, operation=kind)
+                else:
+                    resolved_dst = self.boundary.resolve(args[key], operation=kind)
+                args[key] = str(resolved_dst)
+                continue
             resolved = self.boundary.resolve(args[key], operation=kind)
             args[key] = str(resolved)
             if kind == "mkdir" and not any(resolved.is_relative_to(root) for root in self.boundary.roots):
@@ -519,6 +566,11 @@ class WindowsBackend:
                     if target in w["title"].lower()
                     or target in ("current window", "window")
                     and w["hwnd"] == hwnd
+                    or (
+                        target == "browser"
+                        and str(w.get("process", "")).casefold()
+                        in ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe")
+                    )
                 ]
             # A sequence operates on the window established by its earlier step, never another same-app window.
             main = [w for w in matches if window_is_main(w)]
@@ -660,7 +712,7 @@ class WindowsBackend:
                 args,
                 description,
                 hwnd if kind in desktop_kinds else 0,
-                retry_safe=kind in ("mkdir", "mute", "wait") or (kind == "volume" and "delta" not in args),
+                retry_safe=kind in ("mkdir", "mute", "wait") or (kind in ("volume", "brightness") and "delta" not in args),
             )
         ]
 
@@ -939,12 +991,15 @@ class WindowsBackend:
             import hashlib
 
             src, dst = Path(a["source"]), Path(a["destination"])
+            if src.is_dir():
+                copied = self.files.copy(src, dst)
+                return Result(Path(copied).is_dir(), "Copied folder verified: " + str(copied))
             with src.open("rb") as f:
                 before = hashlib.file_digest(f, "sha256").hexdigest()
-            self.files.copy(src, dst)
-            with dst.open("rb") as f:
+            copied = self.files.copy(src, dst)
+            with Path(copied).open("rb") as f:
                 after = hashlib.file_digest(f, "sha256").hexdigest()
-            return Result(before == after, "Copied file content verified: " + str(dst))
+            return Result(before == after, "Copied file content verified: " + str(copied))
         if kind in ("move", "rename"):
             self.files.move(a["source"], a["destination"])
             return Result(
@@ -1032,6 +1087,35 @@ class WindowsBackend:
         if kind == "click":
             return self.native.click(action, cancel,
                 guard=(lambda: self.native_browser.validate(a["_native_browser"])) if "_native_browser" in a else None)
+        if kind == "brightness":
+            import pythoncom
+            import win32com.client
+
+            pythoncom.CoInitialize()
+            try:
+                wmi = win32com.client.GetObject(r"winmgmts:root\wmi")
+                monitors = list(wmi.InstancesOf("WmiMonitorBrightness"))
+                methods = list(wmi.InstancesOf("WmiMonitorBrightnessMethods"))
+                if not monitors or not methods:
+                    raise AutomationError("No laptop/WMI brightness control is available on this display.")
+                current = int(monitors[0].CurrentBrightness)
+                if "delta" in a:
+                    target = max(0, min(100, int(current + a["delta"])))
+                else:
+                    target = max(0, min(100, int(a["level"])))
+                methods[0].WmiSetBrightness(1, target)
+                refreshed = list(wmi.InstancesOf("WmiMonitorBrightness"))
+                actual = int(refreshed[0].CurrentBrightness) if refreshed else target
+                verified = abs(actual - target) <= 2
+                return Result(
+                    verified,
+                    f"Brightness verified at {actual}%",
+                    operation="brightness",
+                    effect_verified=verified,
+                    evidence={"level": actual},
+                )
+            finally:
+                pythoncom.CoUninitialize()
         if kind in ("volume", "mute"):
             from pycaw.pycaw import AudioUtilities
 

@@ -153,12 +153,25 @@ class FileTools:
             f.write(text)
 
     def copy(self, source, destination):
-        src, dst = self.boundary.resolve(source), self.boundary.resolve(destination)
+        src = self.boundary.resolve(source)
+        dst = self.boundary.resolve(destination, allow_root=True)
+        if dst.is_dir():
+            dst = self.boundary.resolve(dst / src.name)
+        else:
+            dst = self.boundary.resolve(destination)
+        if src.is_dir():
+            if dst.exists():
+                raise FileExistsError(dst)
+            if dst.is_relative_to(src):
+                raise ValueError("Cannot copy a folder inside itself.")
+            shutil.copytree(src, dst, symlinks=False, dirs_exist_ok=False)
+            return dst
         if not src.is_file():
-            raise ValueError("Copy supports individual files. Use Explorer for recursive folder copies.")
+            raise ValueError("Copy source must be an existing file or folder.")
         # Exclusive creation prevents overwriting a file that appeared after confirmation.
         with src.open("rb") as r, dst.open("xb") as w:
             shutil.copyfileobj(r, w)
+        return dst
 
     def move(self, source, destination):
         src, dst = self.boundary.resolve(source), self.boundary.resolve(destination)

@@ -27,7 +27,7 @@ TOOLS = {
     "copy": ("source", "destination", "source_ref", "destination_ref"),
     "move": ("source", "destination", "source_ref", "destination_ref"),
     "rename": ("source", "destination", "source_ref", "destination_ref"),
-    "delete": ("path", "path_ref"), "volume": ("level", "delta"), "mute": ("enabled",),
+    "delete": ("path", "path_ref"), "volume": ("level", "delta"), "brightness": ("level", "delta"), "mute": ("enabled",),
     "settings": ("page",), "screenshot": (), "wait": ("seconds",),
     "invoke": (), "select": (), "activate": (), "expand": (), "collapse": (),
     "set_value": ("text", "text_ref"), "set_toggle": ("state",),

@@ -16,7 +16,7 @@ REQUIREMENT_KINDS = frozenset((
     "unresolved", "visit", "select", "activate", "invoke", "open_app", "open_path",
     "focus_window", "maximize_window", "minimize_window", "restore_window", "close_window",
     "quit_app", "folder_exists", "new_file", "saved_file", "field_value", "wait", "control_property",
-    "screenshot", "volume", "mute", "settings", "clear_text", "setting_value",
+    "screenshot", "volume", "brightness", "mute", "settings", "clear_text", "setting_value",
 ))
 
 
@@ -112,10 +112,15 @@ class CompletionProof:
 def classify(requirement):
     from .goals import _quoted
 
-    text = re.sub(r"^(?:(?:please|could you|can you|i want you to)\s+)+", "", requirement.text, flags=re.I).strip(" .")
+    text = re.sub(
+        r"^(?:(?:please|could you|can you|would you|i want you to|i want to|i'd like to|help me|just|now)\s+)+",
+        "",
+        requirement.text,
+        flags=re.I,
+    ).strip(" .")
     scoped = re.fullmatch(r"(?:in|on|within|using)\s+(.+?)(?:,\s*|\s+)"
-        r"(?=(?:go to|go from|navigate to|navigate from|show|reach|visit|open|create|make|type|write|enter|put|"
-        r"clear|erase|wipe|empty|select|choose|activate|click|invoke|press)\b)(.+)", text, re.I)
+        r"(?=(?:go to|go from|go inside|go into|enter|navigate to|navigate from|show|reach|visit|open|create|make|type|write|put|"
+        r"clear|erase|wipe|empty|select|choose|pick|use|change|set|switch|turn|activate|click|invoke|press)\b)(.+)", text, re.I)
     if scoped:
         requirement.binding["requested_app"] = scoped.group(1)
         text = scoped.group(2)
@@ -129,17 +134,17 @@ def classify(requirement):
     for start, end, _ in protected:
         masked[start:end] = " " * (end - start)
     patterns = (
-        ("visit", r"(?:go to|navigate to|show|reach|visit)\s+(.+)"),
+        ("visit", r"(?:go to|go inside|go into|navigate to|show|reach|visit|enter)\s+(.+)"),
         ("select", r"(?:select|choose)\s+(.+)"),
         ("activate", r"activate\s+(.+)"),
         ("invoke", r"(?:click|invoke|press)\s+(.+)"),
         ("open_app", r"(?:open|launch|start)\s+(.+)"),
-        ("focus_window", r"(?:switch to|focus)\s+(.+)"),
-        ("maximize_window", r"maximize\s+(.+)"),
+        ("focus_window", r"(?:switch to|focus|go back to|bring up|jump to)\s+(.+)"),
+        ("maximize_window", r"(?:maximize|full\s*screen)\s+(.+)|fit\s+(.+?)\s+to\s+(?:the\s+)?screen|make\s+(.+?)\s+full\s*screen"),
         ("minimize_window", r"minimize\s+(.+)"),
         ("restore_window", r"restore\s+(.+)"),
-        ("close_window", r"close\s+(.+)"),
-        ("quit_app", r"quit\s+(.+)"),
+        ("close_window", r"(?:close|shut)\s+(.+)"),
+        ("quit_app", r"(?:quit|exit)\s+(.+)"),
     )
     opened_path = re.fullmatch(r"(?:open|show)\s+(?:(?:the\s+)?(?:folder|directory|path)\s+)?(.+)", text, re.I)
     if (opened_path and len(protected) == 1 and protected[0][0] == opened_path.start(1)
@@ -184,8 +189,8 @@ def classify(requirement):
         requirement.kind, requirement.expected, requirement.persistent = "mute", "false", False
         return
     vol_abs = re.fullmatch(
-        r"(?:set|change)\s+(?:the\s+)?(?:speaker\s+|audio\s+|sound\s+)?volume(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?|"
-        r"(?:the\s+)?volume(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?",
+        r"(?:set|change)\s+(?:the\s+)?(?:speaker\s+|audio\s+|sound\s+)?(?:volume|sound|audio)(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?|"
+        r"(?:the\s+)?(?:volume|sound|audio)(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?",
         text,
         re.I,
     )
@@ -195,14 +200,46 @@ def classify(requirement):
             requirement.kind, requirement.expected, requirement.persistent = "volume", str(vol_num), False
             return
     vol_rel = re.fullmatch(
-        r"(?:volume\s+(?:up|down)|(?:turn\s+(?:up|down)|increase|decrease|raise|lower)\s+(?:the\s+)?volume|"
-        r"(?:make\s+(?:it\s+|the\s+volume\s+)?)?(?:louder|quieter))(?:\s+by\s+(\d{1,3})(?:\s*%| percent)?)?",
+        r"(?:(?:volume|sound|audio)\s+(?:up|down)|(?:turn\s+(?:up|down)|increase|decrease|reduce|raise|lower|drop|boost)\s+(?:the\s+)?(?:volume|sound|audio)|"
+        r"(?:make\s+(?:it\s+|the\s+(?:volume|sound|audio)\s+)?)?(?:louder|quieter))(?:\s+by\s+(\d{1,3})(?:\s*%| percent)?)?",
         text,
         re.I,
     )
     if vol_rel:
         requirement.kind, requirement.expected, requirement.persistent = "volume", "adjusted", False
         return
+    bright_abs = re.fullmatch(
+        r"(?:set|change)\s+(?:the\s+)?(?:screen\s+|display\s+)?brightness(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?|"
+        r"(?:the\s+)?(?:screen\s+|display\s+)?brightness(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?",
+        text,
+        re.I,
+    )
+    if bright_abs:
+        bright_num = int(bright_abs.group(1) or bright_abs.group(2))
+        if bright_num <= 100:
+            requirement.kind, requirement.expected, requirement.persistent = "brightness", str(bright_num), False
+            return
+    bright_rel = re.fullmatch(
+        r"(?:(?:screen\s+|display\s+)?brightness\s+(?:up|down)|(?:turn\s+(?:up|down)|increase|decrease|reduce|raise|lower|drop|boost)\s+(?:the\s+)?(?:screen\s+|display\s+)?brightness|"
+        r"(?:dim|brighten)\s+(?:the\s+)?screen|(?:make\s+(?:it\s+|the\s+(?:screen|display|brightness)\s+)?)?(?:brighter|dimmer))(?:\s+by\s+(\d{1,3})(?:\s*%| percent)?)?",
+        text,
+        re.I,
+    )
+    if bright_rel:
+        requirement.kind, requirement.expected, requirement.persistent = "brightness", "adjusted", False
+        return
+    settings_direct = re.fullmatch(
+        r"(?:open|launch|start|go\s+to|show)\s+(?:the\s+)?(wi-?fi|bluetooth|mobile\s+data|cellular|airplane\s+mode|flight\s+mode|hotspot|mobile\s+hotspot)",
+        text,
+        re.I,
+    )
+    if settings_direct:
+        from .native import SETTINGS
+
+        page = settings_direct.group(1).strip().lower()
+        if page in SETTINGS:
+            requirement.kind, requirement.expected, requirement.persistent = "settings", page, False
+            return
     settings_match = re.fullmatch(
         r"(?:open|launch|start|go\s+to|show)\s+(?:the\s+)?(?:windows\s+)?(?:(.+?)\s+)?settings",
         text,
@@ -279,6 +316,31 @@ def classify(requirement):
             requirement.binding["requested_label"] = setting_label
             requirement.persistent = False
             return
+    setting_use = re.fullmatch(
+        r"(?:pick|select|choose|use)\s+(.+?)\s+as\s+(?:the\s+)?(model|theme|font|language|voice|engine|provider|profile|mode)"
+        r"|(?:pick|use)\s+(.+?)\s+(model|theme|font|language|voice|engine|provider|profile)",
+        text,
+        re.I,
+    )
+    if setting_use:
+        val = setting_use.group(1) if setting_use.group(1) is not None else setting_use.group(3)
+        lbl = setting_use.group(2) if setting_use.group(2) is not None else setting_use.group(4)
+        requirement.kind = "setting_value"
+        requirement.expected = val.strip('"“” ').strip()
+        requirement.binding["requested_label"] = lbl.strip()
+        requirement.persistent = False
+        return
+    setting_toggle = re.fullmatch(r"(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(.+)|(enable|disable)\s+(?:the\s+)?(.+)", text, re.I)
+    if setting_toggle:
+        if setting_toggle.group(1):
+            requirement.expected = setting_toggle.group(1).strip().lower()
+            requirement.binding["requested_label"] = setting_toggle.group(2).strip()
+        else:
+            requirement.expected = "on" if setting_toggle.group(3).strip().lower() == "enable" else "off"
+            requirement.binding["requested_label"] = setting_toggle.group(4).strip()
+        requirement.kind = "setting_value"
+        requirement.persistent = False
+        return
     surface = re.fullmatch(r"(?:open|show)\s+(?:the\s+)?(.+\b(?:picker|dialog|menu|tab|panel|view|page))", text, re.I)
     if surface:
         requirement.kind, requirement.expected = "visit", surface.group(1)
@@ -287,7 +349,8 @@ def classify(requirement):
         match = re.fullmatch(pattern, text, re.I)
         if match:
             requirement.kind = kind
-            requirement.expected = re.sub(r"\s+(?:tab|item)$", "", match.group(1).strip('"“”'), flags=re.I)
+            captured = next((g for g in match.groups() if g is not None), "")
+            requirement.expected = re.sub(r"\s+(?:tab|item)$", "", captured.strip('"“”'), flags=re.I)
             return
 
 
@@ -394,7 +457,7 @@ class TaskProgress:
                         item.expected = prior_app
                 requirements.append(item)
         for item in requirements[:-1]:
-            if item.kind in ("visit", "select", "focus_window"):
+            if item.kind in ("visit", "select", "focus_window", "open_path"):
                 item.persistent = False
             elif item.kind == "open_app" and any(
                     later.kind in ("close_window", "quit_app")
@@ -576,7 +639,7 @@ class TaskProgress:
                             for c in (*observation.controls, *observation.state_controls)
                         )
                         verified = shown or item.binding.get("effect_verified") is True
-                elif item.kind in ("invoke", "activate", "wait", "screenshot", "volume", "mute", "settings", "clear_text"):
+                elif item.kind in ("invoke", "activate", "wait", "screenshot", "volume", "brightness", "mute", "settings", "clear_text"):
                     verified = item.verified
                 elif reader is not None and (item.binding or item.kind == "open_app"):
                     verified = reader(item) is True
@@ -601,7 +664,7 @@ class TaskProgress:
                 if not (target_matches(requested_app, name) or target_matches(requested_app, title)):
                     return False
             return True
-        if item.kind == "volume":
+        if item.kind in ("volume", "brightness"):
             if receipt.effect_verified is False:
                 return False
             if isinstance(item.expected, str) and item.expected.isdigit():
@@ -670,8 +733,21 @@ class TaskProgress:
                 verified = (target_matches(item.expected, name) and receipt.operation == "select"
                             and receipt.effect_verified is True)
             elif item.kind == "setting_value":
+                req_label = str(item.binding.get("requested_label", "") or "")
+                toggle_match = (
+                    action.kind == "set_toggle"
+                    and item.expected in ("on", "off")
+                    and action.args.get("state") == (item.expected == "on")
+                    and (
+                        target_matches(req_label, name)
+                        or (
+                            req_label
+                            and normalized(req_label).replace(" ", "") in normalized(name).replace(" ", "")
+                        )
+                    )
+                )
                 if (
-                    target_matches(item.expected, name)
+                    (target_matches(item.expected, name) or toggle_match)
                     and action.kind in ("select", "invoke", "activate", "click", "set_toggle")
                     and receipt.operation in ("select", "invoke", "activate", "set_toggle", "")
                 ):
@@ -686,7 +762,7 @@ class TaskProgress:
                                  or target_matches(item.binding["requested_label"], name)))
             elif item.kind == "wait":
                 verified = action.kind == "wait" and action.args.get("seconds") == item.expected
-            elif item.kind in ("screenshot", "clear_text", "volume", "mute", "settings"):
+            elif item.kind in ("screenshot", "clear_text", "volume", "brightness", "mute", "settings"):
                 verified = self._matches_direct_receipt(item, action, receipt, name)
             elif item.kind == "saved_file":
                 if action.kind == "save_document" and action.args.get("path") == item.expected and Path(item.expected).is_file():
@@ -694,6 +770,23 @@ class TaskProgress:
                     verified = True
             elif item.kind == "open_path" and action.kind == "open_path" and action.args.get("path") == item.expected:
                 item.binding.update(kind=action.kind, args=dict(action.args), hwnd=action.target_hwnd)
+            elif (
+                item.kind in ("open_app", "visit")
+                and action.kind == "open_path"
+                and receipt.evidence_class == "code"
+                and receipt.effect_verified is not False
+                and isinstance(action.args.get("path"), str)
+                and target_matches(
+                    re.sub(r"\s+folder$", "", str(item.expected or ""), flags=re.I),
+                    Path(action.args["path"]).name,
+                )
+            ):
+                item.kind = "open_path"
+                item.expected = action.args["path"]
+                if item is not self.requirements[-1]:
+                    item.persistent = False
+                item.binding.update(kind=action.kind, args=dict(action.args), hwnd=action.target_hwnd)
+                verified = True
             elif item.kind == action.kind and item.kind in ("open_app", "focus_window", "maximize_window", "minimize_window", "restore_window", "close_window", "quit_app"):
                 matched = target_matches(item.expected, name)
                 if matched:
