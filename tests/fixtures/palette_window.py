@@ -7,15 +7,16 @@ import json
 import os
 import tkinter as tk
 
-import pyautogui
 import win32gui
 import win32process
 
 from flowpilot.config import Config
 from flowpilot.platform import enable_dpi_awareness
 from flowpilot.ui import Palette
+from flowpilot.win32_input import Win32Input
 
 enable_dpi_awareness()
+native_input = Win32Input(failsafe=True, pause=0.05)
 root = tk.Tk()
 app = Palette(
     root,
@@ -33,17 +34,17 @@ def begin():
     y = field.winfo_rooty() + field.winfo_height() // 2
     hit = win32gui.WindowFromPoint((x, y))
     assert win32process.GetWindowThreadProcessId(hit)[1] == os.getpid()
-    pyautogui.click(x, y)
+    native_input.click(x, y)
     field.focus_force()
     assert field.has_focus()
     assert win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())[1] == os.getpid()
-    pyautogui.write("Wait 0 seconds", interval=0.015)
+    native_input.write("Wait 0 seconds", interval=0.015)
     root.after(100, enter)
 
 
 def enter():
     assert app.entry.get() == "Wait 0 seconds"
-    pyautogui.press("enter")
+    native_input.press("enter")
     root.after(100, verify)
 
 

@@ -8,7 +8,6 @@ import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
 
-import pyautogui
 import win32gui
 import win32process
 
@@ -16,8 +15,10 @@ from flowpilot.config import Config
 from flowpilot.models import Action
 from flowpilot.platform import enable_dpi_awareness
 from flowpilot.ui import Palette
+from flowpilot.win32_input import Win32Input
 
 enable_dpi_awareness()
+native_input = Win32Input(failsafe=True, pause=0.05)
 root = tk.Tk()
 app = Palette(root, replace(Config.load(), dictate_on_summon=False))
 report = {}
@@ -33,21 +34,21 @@ def require_input_focus(field):
 
 
 def summon():
-    pyautogui.hotkey("ctrl", "alt", "space")
+    native_input.hotkey("ctrl", "alt", "space")
     root.after(250, type_command)
 
 
 def type_command():
     report["global_summon_focused_command"] = app.entry.has_focus()
     require_input_focus(app.entry)
-    pyautogui.write("Wait 0 seconds", interval=0.015)
+    native_input.write("Wait 0 seconds", interval=0.015)
     # Tk processes the keyboard messages after this callback returns.
     root.after(100, submit_command)
 
 
 def submit_command():
     report["keyboard_transcription_received"] = app.entry.get().strip() == "Wait 0 seconds"
-    pyautogui.press("enter")
+    native_input.press("enter")
     root.after(200, check_worker)
 
 
@@ -68,7 +69,7 @@ def test_auto_submit():
     app.entry.set_text("")
     app.entry.focus_force()
     require_input_focus(app.entry)
-    pyautogui.write("Wait 0 seconds", interval=0.015)
+    native_input.write("Wait 0 seconds", interval=0.015)
     # Keyboard drafts require Enter; a pause must not dispatch a task.
     root.after(1200, check_auto_worker)
 
@@ -97,20 +98,20 @@ def test_voice_confirmation():
         "approved": False,
     }
     app.consume({"status": "confirm_request", "request": request})
-    pyautogui.hotkey("ctrl", "alt", "space")
+    native_input.hotkey("ctrl", "alt", "space")
     root.after(250, lambda: type_approval(request))
 
 
 def type_approval(request):
     require_input_focus(app.confirmation_input)
-    pyautogui.write("Approve this action", interval=0.015)
+    native_input.write("Approve this action", interval=0.015)
     # Test the actual field's explicit Enter path, not a speech API.
     root.after(200, lambda: submit_approval(request))
 
 
 def submit_approval(request):
     require_input_focus(app.confirmation_input)
-    pyautogui.press("enter")
+    native_input.press("enter")
     root.after(200, lambda: check_approval(request))
 
 
@@ -129,7 +130,7 @@ def check_approval(request):
             "approved": False,
         }
         app.consume({"status": "confirm_request", "request": request})
-        pyautogui.hotkey("ctrl", "alt", "esc")
+        native_input.hotkey("ctrl", "alt", "esc")
         root.after(250, lambda: finish(request))
     elif time.monotonic() > deadline:
         report["failure_status"] = app.status.get()

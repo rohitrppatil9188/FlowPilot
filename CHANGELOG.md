@@ -4,6 +4,7 @@
 
 Existing package metadata is **1.2.0**; this does not invent a previous public release/tag.
 
+- Replace `PyAutoGUI` (and its transitive dependencies `MouseInfo`, `PyGetWindow`, `PyMsgBox`, `pyperclip`, `PyRect`, `PyScreeze`, and `pytweening`) with a native Win32 `SendInput` input adapter (`win32_input.py`), preserving top-left failsafe and resolving all GPLv3+ / unverified-attribution dependency blockers.
 - Add MIT OR Apache-2.0 licensing, third-party scope and packaged notices.
 - Add public install/configuration/architecture/troubleshooting/contribution guidance, community templates and Windows CI.
 - Exclude personal handoffs, profiles, recordings, cached screenshots and runtime state from release material.

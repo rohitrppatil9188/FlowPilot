@@ -258,11 +258,9 @@ class NativeDesktop:
         self._launch_pending_app = None
         self._app_windows = {}
         self._controls = {}
-        import pyautogui
+        from .win32_input import Win32Input
 
-        pyautogui.FAILSAFE = True
-        pyautogui.PAUSE = 0.08
-        self.input = pyautogui
+        self.input = Win32Input(failsafe=True, pause=0.08)
 
     def windows(self):
         result = []

@@ -16,12 +16,12 @@ import time
 from ctypes import wintypes
 
 import psutil
-import pyautogui
 import win32con
 import win32gui
 import win32process
 
 from flowpilot.readback import win32_text
+from flowpilot.win32_input import Win32Input
 
 
 class GuiThreadInfo(ctypes.Structure):
@@ -146,7 +146,7 @@ def main():
         point = ((left + right) // 2, (top + bottom) // 2)
         if win32gui.WindowFromPoint(point) != matches[0]:
             raise RuntimeError('Details button is covered')
-        pyautogui.click(*point)
+        Win32Input(failsafe=True, pause=0.05).click(*point)
         details = []
         pid = win32process.GetWindowThreadProcessId(root)[1]
         win32gui.EnumWindows(lambda hwnd, _: details.append(hwnd)
@@ -210,12 +210,12 @@ def main():
     point = ((left + right) // 2, (top + bottom) // 2)
     if win32gui.WindowFromPoint(point) != field:
         raise RuntimeError("FlowPilot's field is covered; no input sent")
-    pyautogui.click(*point)
+    native_input = Win32Input(failsafe=True, pause=0.005)
+    native_input.click(*point)
     if win32gui.GetForegroundWindow() != root:
         raise RuntimeError("FlowPilot did not obtain foreground ownership")
     pid = win32process.GetWindowThreadProcessId(root)[1]
     started = time.perf_counter()
-    pyautogui.PAUSE = 0.005
     # Every key is fenced to the same visible field. Short intervals prevent
     # FlowPilot's opt-in pause timer from firing halfway through this input.
     def owns():
@@ -232,14 +232,14 @@ def main():
     if options.atomic:
         submit_atomic_input(command, lambda: win32_text(field), owns,
                             lambda value: set_owned_edit_text(field, value),
-                            lambda: pyautogui.press("enter"))
+                            lambda: native_input.press("enter"))
     else:
         for char in command:
             if not owns():
                 raise RuntimeError("Input ownership changed; stopped before another key")
-            pyautogui.write(char, interval=0.002)
+            native_input.write(char, interval=0.002)
         wait_for_exact_input(command, lambda: win32_text(field), owns)
-        pyautogui.press("enter")
+        native_input.press("enter")
     print(json.dumps({
         "input_status": "exact_input_and_enter_sent",
         "input_mode": "atomic_native_edit" if options.atomic else "per_character_keys",

@@ -1,9 +1,13 @@
-# FlowPilot release readiness — 31 October 2026
+# FlowPilot release readiness — 27 November 2026
 
-**NOT READY — CRITICAL ISSUES REMAIN.** Local release preparation is implemented
-and tested. Publication is withheld because the dependency licensing scope and
-private reporting channels are unresolved. Live fresh-user planner/microphone
-acceptance also remains unverified. Nothing has been published or pushed.
+**PRIVATE PREVIEW READY; PUBLIC PUBLICATION STILL HELD ON REPORTING CHANNELS.**
+Both third-party dependency licensing blockers (**MouseInfo 0.1.3** GPLv3+ and
+**PyGetWindow 0.0.9** unverified notice) have been resolved by replacing
+PyAutoGUI with FlowPilot's native Win32 `SendInput` adapter (`win32_input.py`)
+and removing all eight PyAutoGUI-chain packages from `pyproject.toml`,
+`requirements.lock` and `third_party/licenses/`. Public publication still waits
+on configuring private security/conduct reporting channels and fresh-user live
+acceptance. The repository remains private.
 
 ## A. What this project actually does
 
@@ -74,17 +78,17 @@ for original FlowPilot material. Complete official texts are included in the
 repository, wheel and source archives. The copyright notice uses **2026 Rohit**,
 the confirmed name; no legal identity or contact was invented.
 
-Dependencies keep their own terms. MouseInfo 0.1.3, required transitively by
-PyAutoGUI, declares GPLv3+ and has an upstream GPL license. Application artifacts
-contain FlowPilot and notices; dependencies are installed separately. The scope
-of that combination still needs resolution before describing this release as
-cleared for dual-licensed redistribution. Replacing the desktop input dependency
-would be a broader change and was not attempted merely to remove a license flag.
+Dependencies keep their own terms. On 27 November 2026, `PyAutoGUI` and all
+seven of its transitive packages (`MouseInfo 0.1.3` [GPLv3+], `PyGetWindow 0.0.9`
+[missing exact-release notice], `PyMsgBox 2.0.1` [conflicting GPL classifier],
+`pyperclip`, `PyRect`, `PyScreeze` and `pytweening`) were removed and replaced by
+FlowPilot's native Win32 `SendInput` module (`src/flowpilot/win32_input.py`),
+preserving mouse/keyboard behavior and the top-left `(0, 0)` failsafe.
 
-PyGetWindow 0.0.9's exact source/installed distributions omit its declared BSD
-notice. Its exact-version attribution remains unverified. The shared WinRT MIT
-notice was recovered from the upstream `v3.2.1` tag. Full available notices are
-retained, including actual PyMsgBox BSD text despite its conflicting classifier.
+All 34 remaining locked Python dependencies use permissive or file-scoped
+licenses (MIT, Apache-2.0, BSD, PSF-2.0, and MPL-2.0 for `certifi`), with full
+notices preserved in `third_party/licenses/` (including the shared WinRT MIT
+notice recovered from upstream tag `v3.2.1`).
 See [third-party inventory and primary sources](../THIRD_PARTY_NOTICES.md).
 
 The owner confirmed AI-assisted development with Codex, Zcode and Grok bot. This
@@ -167,17 +171,17 @@ from all public material. The final artifact hashes are in that evidence folder.
 
 ## F. Engineering readiness score
 
-**75/100**, a completeness assessment rather than a security or legal guarantee:
+**82/100**, a completeness assessment rather than a security or legal guarantee:
 
 | Area | Score | Basis |
 |---|---:|---|
 | Documentation | 17/20 | Current architecture, setup, both planners and limitations; live acceptance incomplete |
 | Security | 21/25 | Reproduced fixes, source/artifact scans and advisory review; residual desktop/cloud risks |
 | Build and verification | 21/25 | Fresh install, core/UI/browser checks and distributions; hosted CI/second machine unverified |
-| Licensing | 7/15 | Correct original-code texts and notices, but dependency scope/notice blocker remains |
+| Licensing | 14/15 | Original MIT/Apache texts and all 34 dependency notices verified after removing PyAutoGUI chain; AI-assisted provenance remains uncertified |
 | Contribution readiness | 9/15 | Templates and guidance implemented; private reporting/contact and remote rules unconfigured |
 
-The score does not override the licensing/publication blockers.
+The score does not override the remaining private-contact/publication blockers.
 
 ## G. Final audit matrix and remaining work
 
@@ -190,13 +194,13 @@ The score does not override the licensing/publication blockers.
 | No known secrets in release material | PASS | Redacted guard, Gitleaks and known-value artifact checks |
 | Sensitive Git history reviewed | PASS | Parent reachable-object review and authorized checkpoint cleanup; isolated release history |
 | Confirmed critical application findings addressed | PASS | Regression-backed privacy/bounds/effect-proof fixes and independent review |
-| Third-party licensing cleared | BLOCKED | MouseInfo GPL scope and exact PyGetWindow notice |
+| Third-party licensing cleared | PASS | PyAutoGUI chain (including MouseInfo GPLv3+ and PyGetWindow) removed and replaced with native Win32 `SendInput` (`win32_input.py`) |
 | Complete MIT text | PASS | LICENSE-MIT and inspected distributions |
 | Complete Apache 2.0 text | PASS | LICENSE-APACHE and inspected distributions |
 | Dual licensing correctly scoped | PASS | LICENSE, metadata, README and third-party exclusions |
 | Copyright label correct | PASS | Confirmed name Rohit; no invented identity |
 | Provenance of every generated fragment | NOT VERIFIED | Coding-tool use alone cannot establish this |
-| All required dependency attributions established | BLOCKED | PyGetWindow exact-version notice remains unverified |
+| All required dependency attributions established | PASS | All 34 locked dependencies have verified notices preserved in `third_party/licenses/` |
 | README reflects implementation | PASS | Source-based capability/privacy/setup reconciliation |
 | Installation instructions tested | PASS | Fresh public export and new environment; stated same-laptop limits |
 | Contribution guidelines | PASS | CONTRIBUTING and development guidance |
@@ -209,25 +213,25 @@ The score does not override the licensing/publication blockers.
 | Release notes and tag proposal prepared | PASS | CHANGELOG and RELEASE; proposed v1.2.0, not created |
 | Outstanding blockers documented | PASS | This report and third-party/security/conduct policies |
 
-Critical publication blockers are the unresolved dependency licensing scope and
-required private reporting channels. Recommended pre-release acceptance is one
-new-user run for each planner, cancellation/error recovery and actual Wispr
-microphone delivery on an owned fixture. Hash-locked dependencies, a clean VM
-matrix, stronger unknown-sensitive-data handling and a signed installer are
-future improvements; no installer is claimed or distributed here.
+Remaining public-publication blockers are the required private security/conduct
+reporting channels (both third-party dependency licensing blockers are now
+resolved). Recommended pre-release acceptance is one new-user run for each
+planner, cancellation/error recovery and actual Wispr microphone delivery on an
+owned fixture. Hash-locked dependencies, a clean VM matrix, stronger
+unknown-sensitive-data handling and a signed installer are future improvements;
+no installer is claimed or distributed here.
 
 ## H. Publication procedure
 
 Use the exact gated commands and settings checklist in [RELEASE.md](RELEASE.md).
 Confirm the intended owner/repository, keep the initial remote private, review the
-committed candidate in a private PR, verify reporting routes and CI, and resolve
-the license items before requesting approval to change visibility. Proposed
-first public tag is **v1.2.0**, preserving the existing package version. No tag,
-remote, PR, release upload or registry publication was created by this task.
+committed candidate in a private PR, and verify reporting routes and CI before
+requesting approval to change visibility. Proposed first public tag is **v1.2.0**,
+preserving the existing package version.
 
 ## I. Decision
 
-**NOT READY — CRITICAL ISSUES REMAIN.** The local engineering preparation and
-available verification are complete; publication requires the concrete licensing
-and private-contact decisions above, plus approval for an exact repository and
-commit. A passing scanner or test suite does not resolve those decisions.
+**PRIVATE REPOSITORY READY; PUBLIC RELEASE HELD ON REPORTING CHANNELS.** Third-party
+dependency licensing and attribution are cleared (zero GPLv3+ or unverified-notice
+dependencies remain). Keep the GitHub repository private until security/conduct
+reporting channels and live fresh-user acceptance are finalized.

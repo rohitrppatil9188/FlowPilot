@@ -31,7 +31,7 @@ Wispr is an existing dictation application activated with its configured hotkey.
 ## Local adapters
 
 - `backend.py` binds capabilities to native, file, browser and audio implementations.
-- `uia_worker.py`, `native.py`, `native_operations.py` and `native_legacy.py` isolate UIA and revalidate HWND/PID/title/control identities.
+- `uia_worker.py`, `native.py`, `win32_input.py`, `native_operations.py` and `native_legacy.py` isolate UIA, dispatch native Win32 `SendInput` mouse/keyboard input with top-left failsafe, and revalidate HWND/PID/title/control identities.
 - `files.py` and `path_capabilities.py` enforce roots and separately authorized task grants, exclusive creation and Recycle Bin deletion.
 - `browser.py` / `browser_page.py` own a Playwright profile and original DOM-node bindings. `native_browser.py` uses accessible controls and OS URL handling without importing personal cookies.
 - `capture.py`, `visual_targets.py`, `jev_vision.py` and `visual_runtime.py` provide experimental scoped capture/export and grounded pointer input.

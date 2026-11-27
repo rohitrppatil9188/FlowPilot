@@ -12,13 +12,15 @@ import winreg
 from dataclasses import replace
 from pathlib import Path
 
-import pyautogui
 import win32gui
 import win32process
 
 from flowpilot.config import Config
 from flowpilot.platform import enable_dpi_awareness
 from flowpilot.ui import Palette
+from flowpilot.win32_input import Win32Input
+
+native_input = Win32Input(failsafe=True, pause=0.05)
 
 
 def microphone_active():
@@ -60,7 +62,7 @@ def begin():
     x, y = field.winfo_rootx() + field.winfo_width() // 2, field.winfo_rooty() + field.winfo_height() // 2
     hit = win32gui.WindowFromPoint((x, y))
     assert win32process.GetWindowThreadProcessId(hit)[1] == os.getpid()
-    pyautogui.click(x, y)
+    native_input.click(x, y)
     field.focus_force()
     assert field.has_focus()
     app.toggle_dictation()
@@ -83,7 +85,7 @@ def check_start():
 def cancel():
     # Wispr's documented cancellation shortcut discards this test dictation.
     if sent:
-        pyautogui.press("esc")
+        native_input.press("esc")
     root.after(500, finish)
 
 

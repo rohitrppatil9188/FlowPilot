@@ -58,7 +58,7 @@ class WisprBridge:
 
         if not any("wispr" in (p.info.get("name") or "").lower() for p in psutil.process_iter(["name"])):
             raise AutomationError("Open Wispr Flow Desktop first, then use the microphone button.")
-        import pyautogui
+        from .win32_input import hotkey
 
-        pyautogui.hotkey(*cls.keys(shortcut))
+        hotkey(*cls.keys(shortcut))
         return "Wispr shortcut sent · speak, then tap the mic again to finish"
