@@ -482,9 +482,15 @@ class BrowserTools:
                 if page.url != before_url:
                     self._wait_document(page, cancel)
                     return self._page_result(page, "Browser URL changed after click", self._status(page))
-                if el.evaluate("e => e.isConnected") and (
-                    self._signature(el) != before or self._click_state(el) != before_state
-                ):
+                try:
+                    changed = el.evaluate("e => e.isConnected") and (
+                        self._signature(el) != before or self._click_state(el) != before_state
+                    )
+                except Exception as exc:
+                    if "execution context was destroyed" in str(exc).lower():
+                        continue
+                    raise
+                if changed:
                     self._cancel(cancel)
                     return self._page_result(page, "Clicked element state changed", self._status(page))
             return Result(False, "Click dispatched; no target-specific browser change could be verified")
