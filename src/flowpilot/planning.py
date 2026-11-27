@@ -20,15 +20,15 @@ DEFAULT_MODEL = "deepseek-v4.1-flash:free"
 # Execution interfaces, not task sequences. Targets are fresh observation refs.
 TOOLS = {
     "open_app": (), "quit_app": (), "click": (), "type_text": ("text", "text_ref"),
-    "keys": ("keys",), "scroll": ("amount",),
+    "clear_text": (), "keys": ("keys",), "scroll": ("amount",),
     "focus_window": (), "minimize_window": (), "maximize_window": (),
     "restore_window": (), "close_window": (),
     "mkdir": ("path", "path_ref"), "open_path": ("path", "path_ref", "folder_ref", "relative_path"),
     "copy": ("source", "destination", "source_ref", "destination_ref"),
     "move": ("source", "destination", "source_ref", "destination_ref"),
     "rename": ("source", "destination", "source_ref", "destination_ref"),
-    "delete": ("path", "path_ref"), "volume": ("level",), "mute": ("enabled",),
-    "wait": ("seconds",),
+    "delete": ("path", "path_ref"), "volume": ("level", "delta"), "mute": ("enabled",),
+    "settings": ("page",), "screenshot": (), "wait": ("seconds",),
     "invoke": (), "select": (), "activate": (), "expand": (), "collapse": (),
     "set_value": ("text", "text_ref"), "set_toggle": ("state",),
     "scroll_container": ("amount",),
@@ -239,10 +239,19 @@ class PlanningFrame:
         required = {"type_text": ("text",), "fill_field": ("text",), "keys": ("keys",), "scroll": ("amount",),
                     "mkdir": ("path",), "open_path": ("path",), "delete": ("path",),
                     "copy": ("source", "destination"), "move": ("source", "destination"), "rename": ("source", "destination"),
-                    "volume": ("level",), "mute": ("enabled",), "wait": ("seconds",),
+                    "mute": ("enabled",), "settings": ("page",), "wait": ("seconds",),
                     "set_value": ("text",), "set_toggle": ("state",), "scroll_container": ("amount",)}
         if any(key not in args for key in required.get(kind, ())):
             raise AutomationError("Planner omitted required operation arguments.")
+        if kind == "volume" and ("level" in args) == ("delta" in args):
+            raise AutomationError("Volume operation requires exactly one of level or delta.")
+        if kind == "settings":
+            from .native import SETTINGS
+
+            page = args.get("page")
+            if not isinstance(page, str) or page.casefold() not in SETTINGS:
+                raise AutomationError("Planner requested an unsupported Windows Settings page.")
+            args["page"] = page.casefold()
         for key in ("text", "path", "source", "destination"):
             if key in args and (not isinstance(args[key], str) or not args[key] or len(args[key]) > (8000 if key == "text" else 1000) or "\x00" in args[key]):
                 raise AutomationError("Planner returned invalid text/path arguments.")
@@ -251,9 +260,11 @@ class PlanningFrame:
             if (not isinstance(keys, list) or not 1 <= len(keys) <= 5 or any(not isinstance(k, str) or not re.fullmatch(r"[a-z0-9]+", k) for k in keys)
                     or any(k.startswith("win") for k in keys)):
                 raise AutomationError("Planner keyboard operation is unsafe or invalid.")
-        for key, low, high in (("amount", -50, 50), ("level", 0, 100), ("seconds", 0, 5)):
+        for key, low, high in (("amount", -50, 50), ("level", 0, 100), ("delta", -100, 100), ("seconds", 0, 5)):
             if key in args and (type(args[key]) not in (int, float) or not low <= args[key] <= high):
                 raise AutomationError("Planner numeric operation is out of bounds.")
+        if "delta" in args and (type(args["delta"]) is not int or args["delta"] == 0):
+            raise AutomationError("Volume delta must be a non-zero integer.")
         if "enabled" in args and type(args["enabled"]) is not bool:
             raise AutomationError("Planner mute state must be a boolean.")
         if "state" in args and type(args["state"]) is not bool:

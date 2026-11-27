@@ -54,6 +54,12 @@ class PathBoundary:
                     Path(path.anchor) / "System Volume Information",
                     Path(path.anchor) / "$Recycle.Bin",
                 ]
+                appdata = os.environ.get("APPDATA")
+                if appdata:
+                    protected.append(Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup")
+                userprofile = os.environ.get("USERPROFILE")
+                if userprofile:
+                    protected.append(Path(userprofile) / ".ssh")
             if any(path.is_relative_to(p.resolve()) for p in protected):
                 raise PathBoundaryError(
                     "protected_path", "Windows and Program Files are protected.",

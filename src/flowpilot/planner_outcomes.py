@@ -15,6 +15,7 @@ LOCAL_OUTCOME_KINDS = frozenset((
     "visit", "select", "activate", "invoke", "open_app", "open_path", "focus_window",
     "maximize_window", "minimize_window", "restore_window", "close_window", "quit_app",
     "folder_exists", "new_file", "saved_file", "field_value", "wait",
+    "screenshot", "volume", "mute", "settings", "clear_text",
 ))
 NAVIGATION_TYPES = frozenset(("Button", "TabItem", "Hyperlink", "ListItem", "TreeItem", "MenuItem", "RadioButton"))
 

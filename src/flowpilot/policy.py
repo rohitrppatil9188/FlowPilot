@@ -47,6 +47,8 @@ def confirmation_reason(action: Action) -> str | None:
         return None
     if action.kind == "keys" and action.args.get("_safe_keys"):
         return None
+    if action.kind == "mkdir" and action.args.get("_outside_roots"):
+        return "Create this folder outside your default user folders?"
     if action.kind == "open_app" and action.args.get("_ambiguous"):
         return "Several installed applications match. Open this exact selected application?"
     reasons = {
@@ -65,6 +67,7 @@ def confirmation_reason(action: Action) -> str | None:
         "click": "Click this control? It may submit, purchase, delete, or change settings.",
         "keys": "Send these keys to the target window?",
         "type_text": "Enter this text into the target window?",
+        "clear_text": "Clear all text in the target editor?",
         "mouse_click": "Click this screen coordinate?",
         "visual_click": "Click this exact visually located target? Review its application and effect before input.",
         "browser_click": "Click this browser element? It may perform an external action.",

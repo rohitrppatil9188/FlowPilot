@@ -15,13 +15,14 @@ DIRECT_KINDS = frozenset({"open_app", "open_path", "open_location", "open_media"
                           "quit_app", "close_window", "focus_window",
                           "minimize_window", "maximize_window", "restore_window",
                           "volume", "mute", "settings", "mkdir", "screenshot", "wait",
+                          "clear_text", "type_text", "keys", "save_document",
                           "list_apps", "list_windows", "list_controls", "refresh_apps",
                           "browser_mode", "browse", "web_search", "scroll",
                           "browser_click", "browser_fill", "browser_result"})
 # Only observable/idempotent state-establishing steps may execute as a leading
 # direct_prefix before the whole original goal is handed to the planner; side-effect
-# or non-observable steps (mute, volume, screenshot, wait, mkdir) would otherwise
-# risk replay or block TaskProgress.
+# or non-observable steps (mute, volume, screenshot, wait, mkdir, clear_text, type_text,
+# keys, save_document) would otherwise risk replay or block TaskProgress.
 _PREFIX_SAFE_KINDS = frozenset({"open_app", "open_path", "open_location", "open_media", "find_local",
                                 "quit_app", "close_window", "focus_window",
                                 "minimize_window", "maximize_window", "restore_window",
@@ -29,7 +30,21 @@ _PREFIX_SAFE_KINDS = frozenset({"open_app", "open_path", "open_location", "open_
                                 "browser_click", "browser_fill", "browser_result"})
 _APP_RESOLVING = frozenset({"open_app", "quit_app", "close_window", "focus_window",
                             "minimize_window", "maximize_window", "restore_window"})
+_CURRENT_WINDOW_KINDS = frozenset({"close_window", "minimize_window", "maximize_window", "restore_window"})
 _KNOWN_FOLDER_HEADS = frozenset({"documents", "downloads", "desktop", "pictures", "videos", "music"})
+_GENERATIVE_TEXT_PHRASE = re.compile(
+    r"^(?:a|an|some|the|me\s+a|me\s+an)\s+"
+    r"(?:short\s+|brief\s+|quick\s+|long\s+|formal\s+|professional\s+|casual\s+|simple\s+|good\s+)?"
+    r"(?:email|mail|letter|poem|story|essay|summary|report|note|message|reply|response|paragraph|"
+    r"code|script|program|function|list|bio|caption|tweet|post|draft|outline|plan|explanation|"
+    r"description|blog|article|cover\s+letter|resume)\b",
+    re.I,
+)
+_FIELD_TARGET_HINT = re.compile(
+    r"\b(?:in|into)\s+(?:the\s+)?(?:search|address|url|input|text|message|chat|email|subject|"
+    r"name|title|password|login|username|terminal)\b|\b(?:field|box|bar|input|terminal)\b",
+    re.I,
+)
 
 
 def _parsed_steps(command):
@@ -42,12 +57,14 @@ def _parsed_steps(command):
     return plan.steps
 
 
-def _directable(step, catalog, *, for_prefix=False):
+def _directable(step, catalog, *, for_prefix=False, payloads=()):
     allowed = _PREFIX_SAFE_KINDS if for_prefix else DIRECT_KINDS
     if step.kind not in allowed:
         return False
     if step.kind in _APP_RESOLVING:
         name = step.args.get("app") if "app" in step.args else step.args.get("target")
+        if step.kind in _CURRENT_WINDOW_KINDS and name == "current window":
+            return True
         if len(catalog.exact(name or "")) != 1:
             return False
     if step.kind == "mkdir":
@@ -55,7 +72,52 @@ def _directable(step, catalog, *, for_prefix=False):
         head = raw.split("/", 1)[0].casefold()
         if not (re.match(r"^[A-Za-z]:/", raw) or head in _KNOWN_FOLDER_HEADS):
             return False
+    if step.kind == "type_text":
+        text = str(step.args.get("text", ""))
+        if not text:
+            return False
+        if text not in payloads:
+            if _GENERATIVE_TEXT_PHRASE.match(text) or _FIELD_TARGET_HINT.search(text):
+                return False
     return True
+
+
+def extract_user_mkdir_paths(goal_text: str) -> list[str]:
+    """Extract explicitly user-authored drive mkdir targets from the user's original goal string.
+
+    Only called by the trusted local controller on the user's own command text — never
+    on planner output, UI labels, or webpage content. Uses GoalContext quote parsing
+    so single/curly/double-quoted text payloads can never inject a folder grant.
+    """
+    from .parser import CommandParser, ParseError, split_steps
+
+    cleaned = str(goal_text or "").strip()
+    if not cleaned:
+        return []
+    try:
+        # Validate balanced quotes using the same delimiter grammar as GoalContext.
+        GoalContext.from_text(cleaned)
+    except AutomationError:
+        return []
+    if cleaned[-1] not in ('"', "'", "”", "’"):
+        cleaned = re.sub(r"[.!?]+$", "", cleaned)
+    try:
+        parts = split_steps(cleaned)
+    except (ParseError, ValueError):
+        return []
+    paths = []
+    parser = CommandParser()
+    for part in parts:
+        try:
+            steps = parser.parse(part).steps
+        except (ParseError, ValueError, AutomationError):
+            continue
+        for step in steps:
+            if step.kind == "mkdir":
+                raw = str(step.args.get("path", "")).strip().replace("\\", "/")
+                if re.match(r"^[A-Za-z]:/", raw) and raw not in paths:
+                    paths.append(raw)
+    return paths
 
 
 def direct_prefix(context, catalog):
@@ -77,6 +139,7 @@ def direct_prefix(context, catalog):
     except (ParseError, ValueError):
         return None
     prefix = []
+    consumed_parts = 0
     for part in parts:
         try:
             steps = CommandParser().parse(part).steps
@@ -85,7 +148,8 @@ def direct_prefix(context, catalog):
         if not steps or not all(_directable(step, catalog, for_prefix=True) for step in steps):
             break
         prefix.extend(steps)
-    if not prefix or len(prefix) == len(parts):
+        consumed_parts += 1
+    if not prefix or consumed_parts == len(parts):
         return None
     return Plan(context.command, tuple(prefix))
 
@@ -97,20 +161,22 @@ def prepare_command(text):
     return context
 
 
-def _direct_plan(command, catalog):
+def _direct_plan(command, catalog, *, payloads=()):
     """Parse an exact locally verifiable command, or return None for the planner."""
     steps = _parsed_steps(command)
-    if not steps or not all(_directable(step, catalog) for step in steps):
+    if not steps or not all(_directable(step, catalog, payloads=payloads) for step in steps):
         return None
     return Plan(command, tuple(steps))
 
 
 def resolve_command(context, catalog):
     """A bare discovered app name needs no task plan or model decision."""
-    if not isinstance(context, GoalContext) or context.payloads:
+    if not isinstance(context, GoalContext):
         return context
-    query = context.command.strip().rstrip(".!?").strip()
-    if len(query) <= 200 and len(query.split()) <= 6:
+    query = context.command.strip()
+    if not query.endswith('"'):
+        query = query.rstrip(".!?").strip()
+    if not context.payloads and len(query) <= 200 and len(query.split()) <= 6:
         matches = catalog.exact(query)
         if not matches:
             from .task_state import TaskProgress
@@ -121,5 +187,5 @@ def resolve_command(context, catalog):
         if len(matches) == 1:
             selected = matches[0]
             return Plan(context.command, (Intent("open_app", {"app": selected.name, "_catalog_id": selected.id}),))
-    plan = _direct_plan(query, catalog)
+    plan = _direct_plan(query, catalog, payloads=context.payloads)
     return plan if plan is not None else context

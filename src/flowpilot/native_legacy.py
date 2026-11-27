@@ -7,7 +7,7 @@ from pathlib import Path
 from .models import Action, AutomationError, Cancelled, NoAvailableControl, Result, StaleBinding
 from .native import matching_controls, process_name
 
-INPUT_KINDS = ("click", "type_text", "fill_field", "keys", "save_document")
+INPUT_KINDS = ("click", "type_text", "fill_field", "keys", "save_document", "clear_text")
 SHELLS = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe"}
 
 
@@ -28,7 +28,7 @@ def handle(native, operation, payload, cancel, deadline_ns):
 
     if kind not in INPUT_KINDS:
         raise AutomationError("Unsupported supervised compatibility operation.")
-    if kind in ("type_text", "fill_field", "keys") and process_name(hwnd) in SHELLS:
+    if kind in ("type_text", "fill_field", "keys", "clear_text") and process_name(hwnd) in SHELLS:
         raise AutomationError("Terminal input requires an explicit app/session TUI policy; arbitrary shell input is unavailable.")
     if operation == "bind_input":
         if kind == "click":
@@ -43,11 +43,17 @@ def handle(native, operation, payload, cancel, deadline_ns):
                 and args.get("button") not in ("double click", "right click"))
             return metadata
         if kind == "keys":
-            control = native.editor(hwnd) if args["keys"] == ["ctrl", "a"] else native.focused_control(hwnd)
+            control = native.keys_target(hwnd, args["keys"]) if hasattr(native, "keys_target") else (
+                native.editor(hwnd) if args["keys"] == ["ctrl", "a"] else native.focused_control(hwnd)
+            )
             native.check_password(control)
             metadata = native.editor_metadata(control)
-            return {"_keys_control": metadata, "_safe_keys": args["keys"] == ["ctrl", "a"]
+            return {"_keys_control": metadata, "_safe_keys": args["keys"] in (["ctrl", "a"], ["ctrl", "c"])
                     and metadata["type"] in ("Edit", "Document")}
+        if kind == "clear_text":
+            editor = native.editor(hwnd)
+            native.check_password(editor)
+            return {"_editor": native.editor_metadata(editor)}
         editor = native.control(args["control"], hwnd) if kind == "fill_field" else native.editor(hwnd)
         native.check_password(editor)
         return {"_editor": native.editor_metadata(editor), "_auto_input_empty":
@@ -71,10 +77,15 @@ def handle(native, operation, payload, cancel, deadline_ns):
     if kind == "type_text":
         return asdict(native.type_text(hwnd, args["text"], args["_editor"],
             require_empty=bool(args.get("_auto_input_empty")), cancel=cancel, guard=guard))
+    if kind == "clear_text":
+        return asdict(native.clear_text(hwnd, args["_editor"], cancel=cancel, guard=guard))
     if kind == "save_document":
         return asdict(native.save_document(hwnd, Path(args["path"]), cancel))
     if kind == "keys":
         control = native.bound_editor(hwnd, args["_keys_control"])
+        if hasattr(native, "dispatch_keys"):
+            return asdict(native.dispatch_keys(hwnd, args["keys"], control,
+                safe_keys=bool(args.get("_safe_keys")), cancel=cancel, guard=guard))
         control.set_focus()
         guard()
         if not control.has_keyboard_focus():

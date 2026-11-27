@@ -233,7 +233,7 @@ class PlannerRuntime:
                 or original.get("shell_folder") is not True or current.get("shell_folder") is not True
                 or any(original.get(k) != current.get(k) for k in ("pid", "title", "class_name", "folder_path"))):
                 raise StaleBinding("Observed folder reference changed before navigation; reobserve its real location.")
-        current_input = target == "current" and operation.get("kind") in ("keys", "type_text", "scroll")
+        current_input = target == "current" and operation.get("kind") in ("keys", "type_text", "clear_text", "scroll")
         if current_input and (not frame.observation.foreground or fresh.foreground != frame.observation.foreground
                               or fresh.uia_generation != frame.observation.uia_generation):
             raise StaleBinding("Current input target changed; a replacement window cannot inherit its input.")
@@ -331,8 +331,8 @@ class PlannerRuntime:
                     control = action.args.get("control") or {}
                     identity = tuple(control.get("runtime_id") or ()) or ("hwnd", action.target_hwnd)
                     essentials = tuple(sorted((key, value) for key, value in action.args.items() if key in (
-                        "text", "path", "label", "state", "amount", "level", "enabled",
-                        "keys", "relative_path", "folder_ref")))
+                        "text", "path", "label", "state", "amount", "level", "delta", "enabled",
+                        "page", "keys", "relative_path", "folder_ref")))
                     return action.kind, identity, essentials
 
                 def choose():

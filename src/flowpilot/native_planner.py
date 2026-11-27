@@ -119,7 +119,29 @@ class FlowPilotToolSession:
         return sum(1 for item in requirements if getattr(item, "verified", False))
 
     def start(self):
-        reply = self.runtime.handle({"op": "start", "goal": self.goal}, self.cancel)
+        from pathlib import Path
+
+        from .commands import extract_user_mkdir_paths
+        from .path_capabilities import PathBoundaryError
+
+        start_request = {"op": "start", "goal": self.goal}
+        boundary = getattr(self.runtime.backend, "boundary", None)
+        if boundary is not None and hasattr(boundary, "authorize_mkdir"):
+            authorized = []
+            for path in extract_user_mkdir_paths(self.goal):
+                try:
+                    boundary.resolve(path, operation="mkdir")
+                except PathBoundaryError as exc:
+                    if exc.code == "outside_roots" and Path(path).parent.is_dir():
+                        try:
+                            # Pre-check policy so protected/symlink paths are never silently granted.
+                            boundary.authorize_mkdir(path, task_id="preflight-check")
+                            authorized.append(path)
+                        except PathBoundaryError:
+                            pass
+            if authorized:
+                start_request["authorized_mkdir"] = authorized[:10]
+        reply = self.runtime.handle(start_request, self.cancel)
         self.identity = reply["session"]
         snapshot = tuple(self.runtime.backend.apps.snapshot())
         entries = relevant_apps(snapshot, self.goal)

@@ -4,6 +4,7 @@
 
 Existing package metadata is **1.2.0**; this does not invent a previous public release/tag.
 
+- Support natural 3+ step multi-task commands, spoken drive folder creation (e.g., `D drive` via single-step pinned `TaskPathGrant` with full protected-path/symlink/missing-drive enforcement), `screenshot`/`settings`/`clear_text`/relative `volume` in both direct and planner paths, verified `clear_text` (ValuePattern + `select_all`/Backspace fallback), Win32 `GetClipboardSequenceNumber()` verification for clipboard copy/cut, pronoun chaining (`close it`), and common day-to-day editing/tab/audio vocabulary.
 - Improve execution speed and cross-laptop portability: expand zero-AI local fast-paths while protecting `direct_prefix` from side-effect replay, skip unnecessary foreground UIA scans on non-UI commands, add O(1) `AppCatalog` exact lookup and scoped Codex Turn 1 observation seeding, add O(1) HWND-verified focus lookup and deep-tree editor binding, resolve default/installed browsers dynamically (excluding PWAs) with isolated managed-browser fallback, and discover local Windows drives via `GetLogicalDrives`.
 - Replace `PyAutoGUI` (and its transitive dependencies `MouseInfo`, `PyGetWindow`, `PyMsgBox`, `pyperclip`, `PyRect`, `PyScreeze`, and `pytweening`) with a native Win32 `SendInput` input adapter (`win32_input.py`), preserving top-left failsafe and resolving all GPLv3+ / unverified-attribution dependency blockers.
 - Add MIT OR Apache-2.0 licensing, third-party scope and packaged notices.

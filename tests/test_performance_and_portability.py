@@ -53,9 +53,17 @@ def test_non_observable_side_effects_never_run_as_direct_prefix():
     ) is None
 
 
-def test_spoken_drive_mkdir_stays_with_planner_while_known_folder_is_direct():
-    spoken = prepare_command("Create a folder called Notes in D drive")
-    assert resolve_command(spoken, AppCatalog(lambda: [])) is spoken
+def test_spoken_drive_mkdir_normalizes_cleanly_and_ambiguous_folder_stays_with_planner():
+    spoken = resolve_command(
+        prepare_command("Create a folder called Notes in D drive"),
+        AppCatalog(lambda: []),
+    )
+    assert isinstance(spoken, Plan)
+    assert spoken.steps[0].kind == "mkdir"
+    assert spoken.steps[0].args["path"] == "D:/Notes"
+
+    ambiguous = prepare_command("Create a folder called Notes in my project folder")
+    assert resolve_command(ambiguous, AppCatalog(lambda: [])) is ambiguous
 
     known = resolve_command(
         prepare_command("Create a folder called Notes in Downloads"),

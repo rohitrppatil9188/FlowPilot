@@ -27,11 +27,44 @@ SETTINGS = {
     "mouse": "mousetouchpad",
     "keyboard": "easeofaccess-keyboard",
     "personalization": "personalization",
+    "battery": "batterysaver",
+    "power": "powersleep",
+    "storage": "storagesense",
+    "notifications": "notifications",
+    "about": "about",
+    "time": "dateandtime",
+    "date and time": "dateandtime",
+    "language": "regionlanguage",
+    "accessibility": "easeofaccess",
 }
+
+def clipboard_sequence_number():
+    """Read Windows' monotonic clipboard sequence counter without locking or reading clipboard data."""
+    if os.name != "nt":
+        return None
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetClipboardSequenceNumber.restype = ctypes.c_uint32
+        return int(user32.GetClipboardSequenceNumber())
+    except Exception:
+        return None
 
 # Controller-host protection prevents recursive automation of the running chat.
 # It does not constrain which ordinary applications can expose capabilities.
 CONTROLLER_HOSTS = frozenset(("chatgpt.exe", "codex.exe"))
+_SHELL_PROCESSES = frozenset(("cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe"))
+
+
+def _check_not_shell(hwnd):
+    try:
+        name = process_name(hwnd)
+    except Exception:
+        # Real windows with unreadable processes are still blocked by ensure_safe().
+        return
+    if name in _SHELL_PROCESSES:
+        raise AutomationError(
+            "Terminal input requires an explicit app/session TUI policy; arbitrary shell input is unavailable."
+        )
 def process_name(hwnd):
     executable = process_executable(hwnd)
     return Path(executable).name.lower() if executable else ""
@@ -1157,6 +1190,7 @@ class NativeDesktop:
             check()
 
         check()
+        _check_not_shell(hwnd)
         if not isinstance(empty_value, str) or empty_value.strip("\u200b"):
             raise AutomationError("An empty field value can contain only rich-text boundary markers.")
         self.focus(hwnd)
@@ -1200,6 +1234,199 @@ class NativeDesktop:
             else "Text entry did not match the expected readable value",
             operation="set_value", effect_verified=matches(after),
             evidence={"value_sha256": hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()} if matches(after) else {},
+        )
+
+    def clear_text(self, hwnd, metadata=None, cancel=None, guard=None):
+        """Clear all text in a bound non-password, non-shell editor and verify readback empty."""
+        def check():
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("Cancelled before clearing text.")
+
+        def wait(delay):
+            if cancel is not None:
+                if cancel.wait(delay):
+                    check()
+            else:
+                time.sleep(delay)
+
+        def input_guard():
+            check()
+            if guard:
+                guard()
+            check()
+
+        check()
+        _check_not_shell(hwnd)
+        self.focus(hwnd)
+        editor = self.bound_editor(hwnd, metadata) if metadata else self.editor(hwnd)
+        self.check_password(editor)
+        editor.set_focus()
+        for _ in range(40):
+            if editor.has_keyboard_focus() and self.gui.GetForegroundWindow() == hwnd:
+                break
+            wait(0.05)
+        else:
+            return Result(False, "Approved text field could not receive focus; nothing cleared")
+        before = self.read_text(editor)
+        if before is None:
+            return Result(False, "Text field has no readable value; nothing cleared")
+        empty_sha = hashlib.sha256(b"").hexdigest()
+        if before == "":
+            return Result(
+                True,
+                "Text field is already empty",
+                operation="clear_text",
+                effect_verified=True,
+                evidence={"value_sha256": empty_sha},
+            )
+        input_guard()
+        cleared_via_value = False
+        try:
+            editor.set_edit_text("")
+            cleared_via_value = self.read_text(editor) == ""
+        except Cancelled:
+            raise
+        except Exception:
+            cleared_via_value = False
+        if not cleared_via_value:
+            input_guard()
+            selected = self.select_all(editor)
+            if not selected.verified:
+                return Result(False, "Could not select all text before clearing; nothing deleted")
+            input_guard()
+            self.input.press("backspace")
+        after = self.read_text(editor)
+        for _ in range(20):
+            if after == "":
+                break
+            check()
+            wait(0.05)
+            after = self.read_text(editor)
+        cleared = after == ""
+        return Result(
+            cleared,
+            "Text field cleared and verified empty" if cleared else "Text field could not be cleared",
+            operation="clear_text",
+            effect_verified=cleared,
+            evidence={"value_sha256": empty_sha} if cleared else {},
+        )
+
+    def keys_target(self, hwnd, keys):
+        """Resolve the best non-password control for keyboard shortcuts without stealing focus."""
+        normalized = [str(k).lower() for k in keys]
+        if normalized == ["ctrl", "a"]:
+            return self.editor(hwnd)
+        if normalized in (["ctrl", "c"], ["ctrl", "x"], ["ctrl", "v"], ["ctrl", "z"], ["ctrl", "y"]):
+            try:
+                focused = self.focused_control(hwnd)
+                ctype = getattr(getattr(focused, "element_info", None), "control_type", "")
+                if ctype not in ("", "Window", "Pane", "Button", "ToolBar", "TitleBar", "MenuBar"):
+                    return focused
+            except AutomationError:
+                focused = None
+            try:
+                return self.editor(hwnd)
+            except AutomationError:
+                if focused is not None:
+                    return focused
+        return self.focused_control(hwnd)
+
+    def dispatch_keys(self, hwnd, keys, control, *, safe_keys=False, cancel=None, guard=None):
+        """Send a validated keyboard shortcut and verify its real effect (including clipboard ops)."""
+        _check_not_shell(hwnd)
+        normalized = [str(k).lower() for k in keys]
+        control.set_focus()
+        if guard:
+            guard()
+        if not control.has_keyboard_focus():
+            raise AutomationError("Bound keyboard control did not receive focus; no keys sent.")
+        if normalized == ["ctrl", "a"] and safe_keys:
+            return self.select_all(control)
+        before_fp = self.fingerprint(hwnd)
+        tracks_clip = normalized in (["ctrl", "c"], ["ctrl", "x"])
+        before_clip = clipboard_sequence_number() if tracks_clip else None
+        before_text = None
+        if getattr(getattr(control, "element_info", None), "control_type", "") in ("Edit", "Document"):
+            try:
+                self.check_password(control)
+                before_text = self.read_text(control)
+            except Exception:
+                before_text = None
+        self.input.hotkey(*["winleft" if k == "win" else k for k in normalized])
+        if cancel is not None:
+            if cancel.wait(0.25):
+                raise Cancelled("Cancelled after keyboard shortcut dispatch.")
+        else:
+            time.sleep(0.25)
+        if guard:
+            guard()
+        if normalized == ["ctrl", "c"]:
+            clip_changed = False
+            if before_clip is not None:
+                for _ in range(6):
+                    now_clip = clipboard_sequence_number()
+                    if now_clip is not None and now_clip != before_clip:
+                        clip_changed = True
+                        break
+                    if cancel is not None:
+                        if cancel.wait(0.05):
+                            raise Cancelled("Cancelled while verifying clipboard copy.")
+                    else:
+                        time.sleep(0.05)
+            if clip_changed:
+                return Result(
+                    True,
+                    "Copied selection to clipboard (verified)",
+                    operation="keys",
+                    evidence_class="code",
+                    effect_verified=True,
+                )
+            if before_text == "":
+                return Result(
+                    False,
+                    "Text field is empty; nothing copied",
+                    operation="keys",
+                    evidence_class="operation",
+                    effect_verified=False,
+                )
+            changed = self.fingerprint(hwnd) != before_fp
+            return Result(
+                changed,
+                "Desktop accessibility state changed" if changed else "Copy dispatched; clipboard did not change",
+                operation="keys",
+                evidence_class="operation",
+                effect_verified=False,
+            )
+        if normalized == ["ctrl", "x"]:
+            now_clip = clipboard_sequence_number() if before_clip is not None else None
+            clip_changed = before_clip is not None and now_clip is not None and now_clip != before_clip
+            after_text = self.read_text(control) if before_text is not None else None
+            text_changed = before_text is not None and after_text is not None and after_text != before_text
+            if clip_changed or text_changed:
+                return Result(
+                    True,
+                    "Cut selection to clipboard (verified)",
+                    operation="keys",
+                    evidence_class="code",
+                    effect_verified=True,
+                )
+        if normalized in (["ctrl", "v"], ["ctrl", "z"], ["ctrl", "y"]) and before_text is not None:
+            after_text = self.read_text(control)
+            if after_text is not None and after_text != before_text:
+                return Result(
+                    True,
+                    "Editor text updated (verified)",
+                    operation="keys",
+                    evidence_class="code",
+                    effect_verified=True,
+                )
+        changed = self.fingerprint(hwnd) != before_fp
+        return Result(
+            changed,
+            "Desktop accessibility state changed" if changed else "Input dispatched; resulting state cannot be verified",
+            operation="keys",
+            evidence_class="operation",
+            effect_verified=False,
         )
 
     def paste(self, text, hwnd=None, editor=None, cancel=None, guard=None):

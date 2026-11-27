@@ -1,5 +1,9 @@
 import json
+import os
 import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
 
 from .models import AutomationError, Cancelled, NoAvailableControl, StaleBinding
 from .policy import confirmation_reason
@@ -38,7 +42,14 @@ class Engine:
         self.emit({"status": "task_started", "task_id": self.task_id, "detail": "Task receipt: " + self.task_id})
         if resume_task_id:
             recheck = getattr(self.backend, "recheck_checkpoint", None)
-            return self.journal.resume(self.task_id, plan, lambda index, stored: bool(recheck and recheck(plan.steps[index], stored)))
+
+            def check_step(index, stored):
+                if not recheck:
+                    return False
+                with self._mkdir_scope(plan.steps[index]):
+                    return bool(recheck(plan.steps[index], stored))
+
+            return self.journal.resume(self.task_id, plan, check_step)
         return 0
 
     def _prepare_receipt(self, action, index):
@@ -117,6 +128,67 @@ class Engine:
                 self.journal.failed(self.task_id, index, exc)
             raise
 
+    @contextmanager
+    def _mkdir_scope(self, step):
+        """Issue a single-step pinned TaskPathGrant for a user-authored mkdir outside default roots.
+
+        Protected directories (Windows, Program Files, ProgramData, Recycle Bin),
+        drive roots, symlinks/junctions, reserved names, and nonexistent parents
+        all remain strictly blocked by PathBoundary.authorize_mkdir.
+        """
+        if step.kind != "mkdir":
+            yield
+            return
+        boundary = getattr(self.backend, "boundary", None)
+        raw_path = step.args.get("path")
+        if boundary is None or not isinstance(raw_path, str) or not hasattr(boundary, "authorize_mkdir"):
+            yield
+            return
+        from .path_capabilities import PathBoundaryError
+
+        try:
+            boundary.resolve(raw_path, operation="mkdir")
+            yield
+            return
+        except PathBoundaryError as exc:
+            if exc.code != "outside_roots":
+                raise
+        # Only explicit absolute drive/filesystem paths receive a single-step task grant;
+        # sandboxed deployments that restrict known-folder aliases stay strictly enforced.
+        if not Path(raw_path).is_absolute():
+            raise PathBoundaryError(
+                "outside_roots",
+                "Path is outside configured file roots.",
+                path=raw_path,
+                operation="mkdir",
+            )
+        if os.name == "nt":
+            anchor = Path(raw_path).anchor
+            if anchor:
+                from .navigation import local_drives
+
+                drives = local_drives()
+                normalized_anchor = anchor.rstrip("\\/").upper() + "\\"
+                if drives and normalized_anchor not in {d.upper() for d in drives}:
+                    drive_label = normalized_anchor.rstrip("\\")
+                    available = ", ".join(drives)
+                    raise AutomationError(
+                        f"Drive {drive_label} is not available on this PC. Available drives: {available}."
+                    )
+        grant_id = self.task_id or str(uuid.uuid4())
+        grant = boundary.authorize_mkdir(raw_path, task_id=grant_id)
+        scoped = boundary.with_grants(task_id=grant_id, grants=(grant,))
+        files = getattr(self.backend, "files", None)
+        self.backend.boundary = scoped
+        if files is not None:
+            files.boundary = scoped
+        try:
+            yield
+        finally:
+            self.backend.boundary = boundary
+            if files is not None:
+                files.boundary = boundary
+
     def run(self, plan, cancel, resume_task_id=None):
         self._check(cancel)
         # Resolve every installed-app launch before earlier steps can have effects.
@@ -141,25 +213,26 @@ class Engine:
                 + json.dumps({k: v for k, v in step.args.items() if k != "text"}, ensure_ascii=False)
             )
 
-            def select_current():
-                observation, candidates = self.available(step, cancel)
-                self.emit({"status": "selecting", "step": index + 1, "detail": step.kind})
+            with self._mkdir_scope(step):
+                def select_current():
+                    observation, candidates = self.available(step, cancel)
+                    self.emit({"status": "selecting", "step": index + 1, "detail": step.kind})
 
-                def choose():
-                    resolve = getattr(self.backend, "direct_action", None)
-                    local = resolve(step, candidates) if resolve else None
-                    self.emit({"status": "selection_route", "kind": step.kind, "route": "local" if local else "jev"})
-                    self._check(cancel)
-                    return local or self.selector.select(request, observation, candidates, cancel)
+                    def choose():
+                        resolve = getattr(self.backend, "direct_action", None)
+                        local = resolve(step, candidates) if resolve else None
+                        self.emit({"status": "selection_route", "kind": step.kind, "route": "local" if local else "jev"})
+                        self._check(cancel)
+                        return local or self.selector.select(request, observation, candidates, cancel)
 
-                action = self.timed("selection", step.kind, choose)
-                if action not in candidates:
-                    raise AutomationError("Selector returned an action outside the candidate set.")
-                return action, observation
+                    action = self.timed("selection", step.kind, choose)
+                    if action not in candidates:
+                        raise AutomationError("Selector returned an action outside the candidate set.")
+                    return action, observation
 
-            action, _ = self.prepare_current(index, cancel, select_current)
-            self.emit({"status": "executing", "step": index + 1, "detail": action.description})
-            result = self.execute_bound(action, index, cancel)
+                action, _ = self.prepare_current(index, cancel, select_current)
+                self.emit({"status": "executing", "step": index + 1, "detail": action.description})
+                result = self.execute_bound(action, index, cancel)
             self._check(cancel)
             self.emit(
                 {

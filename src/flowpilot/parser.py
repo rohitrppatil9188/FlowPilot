@@ -24,38 +24,225 @@ SETTINGS = {
     "keyboard",
     "personalization",
     "settings",
+    "battery",
+    "power",
+    "storage",
+    "notifications",
+    "about",
+    "time",
+    "date and time",
+    "language",
+    "accessibility",
 }
 # Known-folder names mirror config.known_folders(); they resolve through the
 # same local alias mechanism, never a hardcoded task path.
 KNOWN_FOLDER = re.compile(
     r"^(?:the |my )?(documents|downloads|desktop|pictures|videos|music)(?: folder)?([\\/].*)?$", re.I
 )
-VERBS = r"(?:open|launch|start|close|quit|exit|use|switch|focus|restore|write|type|fill|send|save|create|delete|recycle|copy|move|rename|click|double|right|scroll|press|set|change|turn|toggle|mute|unmute|go|browse|search|find|look|take|screenshot|load|browser|wait|minimize|maximize|list|show|refresh|select)\b"
+VERBS = (
+    r"(?:open|launch|start|close|quit|exit|use|switch|focus|restore|write|type|enter|put|fill|send|"
+    r"save|create|make|delete|recycle|erase|clear|wipe|empty|remove|copy|cut|paste|undo|redo|move|"
+    r"rename|click|double|right|scroll|press|hit|set|change|turn|toggle|mute|unmute|silence|"
+    r"increase|decrease|raise|lower|volume|louder|quieter|zoom|go|browse|search|find|look|take|"
+    r"capture|snap|grab|screenshot|screen\s+shot|load|browser|wait|pause|sleep|minimize|maximize|"
+    r"list|show|refresh|reload|reopen|select|quick\s+save|"
+    r"(?:new|next|previous|prev)\s+(?:tab|window|file|document))\b"
+)
+_POLITE_PREFIX = re.compile(
+    r"^(?:hey(?:\s+flowpilot)?,?\s+|please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+|"
+    r"will\s+you\s+|kindly\s+|just\s+|go\s+ahead\s+and\s+)+",
+    re.I,
+)
+_SCOPE_HEAD = re.compile(r"^(?:in|on|within|using)\s+.+$", re.I)
+_CURRENT_WINDOW_WORDS = frozenset({
+    "this", "this window", "this app", "current", "current window",
+    "the current window", "active", "active window", "the active window",
+    "current app", "window",
+})
+_PRONOUN_TARGETS = frozenset({"it", "that", "that window", "that app"})
+_IDIOMATIC_AND_PAIRS = frozenset({
+    ("copy", "paste"),
+    ("cut", "paste"),
+    ("undo", "redo"),
+    ("date", "time"),
+    ("find", "replace"),
+    ("search", "replace"),
+    ("drag", "drop"),
+    ("old", "new"),
+})
 
 
 def unquote(s):
     s = s.strip()
-    return s[1:-1] if len(s) >= 2 and s[0] == s[-1] == '"' else s
+    if len(s) >= 2 and {'"': '"', "'": "'", "“": "”", "‘": "’"}.get(s[0]) == s[-1]:
+        return s[1:-1]
+    return s
+
+
+def _is_folder_location(raw):
+    if not raw:
+        return False
+    dest = unquote(raw).strip()
+    if not dest:
+        return False
+    if re.search(r"\bto\b", dest, re.I):
+        return True
+    if KNOWN_FOLDER.fullmatch(dest):
+        return True
+    if re.fullmatch(r"(?:the\s+)?[a-z](?::)?\s+drive(?:[\\/].*)?", dest, re.I):
+        return True
+    if re.match(r"^[A-Za-z]:[\\/]", dest):
+        return True
+    return False
+
+
+def _ends_with_quote(text):
+    return bool(text) and text[-1] in ('"', "'", "”", "’")
+
+
+def _starts_with_quote(text):
+    return bool(text) and text[0] in ('"', "'", "“", "‘")
+
+
+def _strip_polite(text):
+    text = text.strip()
+    if not _starts_with_quote(text):
+        text = _POLITE_PREFIX.sub("", text).strip()
+    if not _ends_with_quote(text):
+        text = re.sub(r"[.!?]+$", "", text).strip()
+        text = re.sub(r"\s+for me$", "", text, flags=re.I).strip()
+    return text
+
+
+def normalize_folder_destination(raw):
+    """Normalize spoken drives ('D drive', 'the D drive', 'D:') and known folders ('my Downloads folder')."""
+    dest = unquote(raw).strip()
+    drive = re.fullmatch(r"(?:the\s+)?([a-z])(?::)?\s+drive(?:[\\/](.*))?", dest, re.I)
+    if drive:
+        sub = (drive[2] or "").strip("\\/")
+        return f"{drive[1].upper()}:/{sub}" if sub else f"{drive[1].upper()}:"
+    bare_drive = re.fullmatch(r"([a-z]):[\\/]*", dest, re.I)
+    if bare_drive:
+        return f"{bare_drive[1].upper()}:"
+    folder = KNOWN_FOLDER.fullmatch(dest)
+    if folder:
+        sub = (folder[2] or "").replace("\\", "/").rstrip("/")
+        return folder[1].capitalize() + sub
+    if re.match(r"^[A-Za-z]:[\\/]", dest):
+        cleaned = dest.replace("\\", "/").rstrip("/")
+        return cleaned if len(cleaned) > 2 else cleaned + "/"
+    return dest.rstrip("\\/")
+
+
+def _normalize_app_target(raw):
+    value = unquote(raw).strip().lower()
+    if value in _CURRENT_WINDOW_WORDS:
+        return "current window"
+    if value in _PRONOUN_TARGETS:
+        return value
+    had_the = bool(re.match(r"^the\s+", value))
+    if had_the:
+        value = re.sub(r"^the\s+", "", value)
+        value = re.sub(r"\s+(?:app|application|window)$", "", value)
+    else:
+        value = re.sub(r"\s+window$", "", value)
+    if value in _CURRENT_WINDOW_WORDS:
+        return "current window"
+    return value
+
+
+def _last_app_target(previous):
+    for step in reversed(previous):
+        if step.kind == "open_app" and step.args.get("app"):
+            return step.args["app"]
+        if step.kind in ("focus_window", "restore_window", "maximize_window", "minimize_window"):
+            target = step.args.get("target")
+            if target and target != "current window":
+                return target
+        if step.kind == "settings":
+            return "settings"
+    return None
+
+
+def _with_app_focus(app_raw, intents, previous):
+    if not app_raw:
+        return intents
+    target = _normalize_app_target(app_raw)
+    if target in ("current window", "here", "editor", "document", "field", "text", "page"):
+        return intents
+    if target in _PRONOUN_TARGETS:
+        resolved = _last_app_target(previous)
+        if not resolved:
+            return intents
+        target = resolved
+    already_target = False
+    if previous:
+        last = previous[-1]
+        if last.kind == "open_app" and last.args.get("app", "").casefold() == target.casefold():
+            already_target = True
+        elif last.kind == "focus_window" and last.args.get("target", "").casefold() == target.casefold():
+            already_target = True
+    if already_target:
+        return intents
+    return [Intent("focus_window", {"target": target}), *intents]
 
 
 def split_steps(text):
-    # Quotes protect dictated payloads containing commas, 'and' and verbs.
-    quotes = False
+    # All quote styles (ASCII and curly) protect dictated payloads containing commas, 'and' and verbs.
+    opening, closing = "", ""
     parts, start, i = [], 0, 0
+    connector = re.compile(
+        r"(?:;\s*|,\s*(?:(?:and\s+then|and\s+also|then|and|also)\s+)?|"
+        r"\s+(?:and\s+then|and\s+also|after\s+that,?|then,?|and|also)\s+)"
+        r"(?=(?:(?:please|just)\s+)?" + VERBS + ")",
+        re.I,
+    )
     while i < len(text):
-        if text[i] == '"':
-            quotes = not quotes
-        if not quotes:
-            m = re.match(r"(?:,\s*(?:and\s+)?|\s+(?:and then|then|and)\s+)(?=" + VERBS + ")", text[i:], re.I)
-            if m:
-                parts.append(text[start:i].strip())
-                i += m.end()
+        ch = text[i]
+        if opening:
+            if ch == closing:
+                if opening == "'" and i + 1 < len(text) and text[i + 1].isalnum():
+                    i += 1
+                    continue
+                opening, closing = "", ""
+            i += 1
+            continue
+        if ch in ('"', "“", "‘", "'"):
+            if ch in ("‘", "'") and i > 0 and text[i - 1].isalnum():
+                i += 1
+                continue  # Ordinary apostrophes are not quote delimiters.
+            opening, closing = ch, {"“": "”", "‘": "’"}.get(ch, ch)
+            i += 1
+            continue
+        m = connector.match(text, i)
+        if m:
+            head = text[start:i].strip()
+            sep = m.group(0)
+            is_bare_comma = sep.lstrip().startswith(",") and not re.search(
+                r"\b(?:and|then|also)\b", sep, re.I
+            )
+            is_bare_and = bool(re.fullmatch(r"\s+and\s+", sep, re.I))
+            if is_bare_and and head:
+                prev_word = re.findall(r"[A-Za-z]+", head)
+                next_word = re.match(r"([A-Za-z]+)", text[m.end():])
+                if (
+                    prev_word
+                    and next_word
+                    and (prev_word[-1].lower(), next_word.group(1).lower()) in _IDIOMATIC_AND_PAIRS
+                ):
+                    i += 1
+                    continue
+            if head and not (is_bare_comma and _SCOPE_HEAD.fullmatch(head)):
+                parts.append(head)
+                i = m.end()
                 start = i
                 continue
         i += 1
-    if quotes:
-        raise ParseError("Unclosed double quote. Put literal text inside matching double quotes.")
-    parts.append(text[start:].strip())
+    if opening:
+        raise ParseError("Unclosed quote. Put literal text inside matching quotation marks.")
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
     return parts
 
 
@@ -64,21 +251,40 @@ class CommandParser:
         command = command.strip()
         if not command or len(command) > 4000:
             raise ParseError("Enter a command between 1 and 4000 characters.")
-        cleaned = re.sub(r"[.!]$", "", command) if not command.endswith('"') else command
+        cleaned = re.sub(r"[.!?]+$", "", command) if not _ends_with_quote(command) else command
         parts = split_steps(cleaned)
         steps = []
         for part in parts:
-            steps.append(self._one(part, steps))
-        if len(steps) > 20:
-            raise ParseError("Use at most 20 steps per command.")
+            parsed = self._one(part, steps)
+            if isinstance(parsed, (list, tuple)):
+                steps.extend(parsed)
+            else:
+                steps.append(parsed)
+        if not steps or len(steps) > 20:
+            raise ParseError("Use between 1 and 20 steps per command.")
         return Plan(command, tuple(steps))
 
     def _one(self, text, previous):
+        text = _strip_polite(text)
+
         def match(pattern):
             return re.fullmatch(pattern, text, re.I)
 
         def intent(kind, **args):
             return Intent(kind, args)
+
+        # Allow a leading app scope like "in Notepad, clear everything" or "on Notepad copy all text".
+        scoped_prefix = re.fullmatch(
+            r"(?:in|on|within|using)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application|window))?(?:,\s*|\s+)"
+            r"(?=(?:clear|erase|wipe|empty|select|copy|cut|paste|undo|redo|save|write|type|press|hit|scroll|zoom|refresh|reload|find)\b)(.+)",
+            text,
+            re.I,
+        )
+        if scoped_prefix:
+            scoped_app, inner = scoped_prefix[1], scoped_prefix[2]
+            inner_result = self._one(inner, previous)
+            inner_list = list(inner_result) if isinstance(inner_result, (list, tuple)) else [inner_result]
+            return _with_app_focus(scoped_app, inner_list, previous)
 
         m = match(r"use (?:the )?(native|managed|automatic) browser")
         if m:
@@ -93,8 +299,131 @@ class CommandParser:
             return intent("browser_result", query=query)
         m = match(r"(?:quit|exit) (?:the )?(.+)")
         if m:
-            return intent("quit_app", app=unquote(m[1]).lower())
+            raw_quit = m[1]
+            if re.match(r"^(?:quit|exit)\s+the\s+", text, re.I):
+                raw_quit = "the " + raw_quit
+            target = _normalize_app_target(raw_quit)
+            if target in _PRONOUN_TARGETS:
+                target = _last_app_target(previous) or ""
+                if not target:
+                    raise ParseError("Name the app to quit, or open an app first.")
+            return intent("quit_app", app=target)
+
+        # Screenshot variations.
+        if match(
+            r"(?:take (?:a )?|capture (?:a |the )?|grab (?:a )?|snap (?:a )?)?screen ?shot"
+            r"|capture (?:the )?screen"
+        ):
+            return intent("screenshot")
+
+        # Refresh apps must precede generic page refresh/reload.
+        if match(r"refresh (?:the )?(?:apps|applications)"):
+            return intent("refresh_apps")
+
+        # Clear / erase text in the current or named editor (before filesystem delete).
+        m = match(
+            r"(?:clear|erase|wipe|empty) (?:all (?:the )?|the )?"
+            r"(?:text|texts|things|everything|all(?: (?:text|texts|things|content|contents))?|"
+            r"content|contents|editor|document|field|input|box|page|it)"
+            r"(?: (?:in|on|from) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(m[1], [intent("clear_text")], previous)
+        m = match(r"(?:clear|erase|wipe|empty) (?:the )?(notepad|wordpad)")
+        if m:
+            return _with_app_focus(m[1], [intent("clear_text")], previous)
+        m = match(
+            r"(?:delete|remove) (?:all (?:the )?(?:text|texts|things|content|contents)|everything)"
+            r"(?: (?:in|on|from) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(m[1], [intent("clear_text")], previous)
+
+        # Common clipboard & editing shortcuts (before file copy/move/rename).
+        m = match(
+            r"select (?:all(?: (?:the )?(?:text|texts|things|content|contents))?|everything)"
+            r"(?: (?:in|on|from) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(m[1], [intent("keys", keys=["ctrl", "a"])], previous)
+        m = match(
+            r"copy (?:all(?: (?:the )?(?:text|texts|things|content|contents))?|everything|"
+            r"(?:the )?(?:entire |whole )?(?:text|texts|document|content|contents))"
+            r"(?: (?:in|on|from) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(
+                m[1],
+                [intent("keys", keys=["ctrl", "a"]), intent("keys", keys=["ctrl", "c"])],
+                previous,
+            )
+        m = match(
+            r"copy(?: (?:that|this|it|selected(?: text)?|selection))?"
+            r"(?: (?:in|on|from) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(m[1], [intent("keys", keys=["ctrl", "c"])], previous)
+        m = match(
+            r"cut (?:all(?: (?:the )?(?:text|texts|things|content|contents))?|everything)"
+            r"(?: (?:in|on|from) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(
+                m[1],
+                [intent("keys", keys=["ctrl", "a"]), intent("keys", keys=["ctrl", "x"])],
+                previous,
+            )
+        m = match(
+            r"cut(?: (?:that|this|it|selected(?: text)?|selection))?"
+            r"(?: (?:in|on|from) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(m[1], [intent("keys", keys=["ctrl", "x"])], previous)
+        m = match(
+            r"paste(?: (?:that|this|it|here|text|clipboard))?"
+            r"(?: (?:in|into|on) (?:the )?(.+?)(?: app| application| window)?)?"
+        )
+        if m and not _is_folder_location(m[1]):
+            return _with_app_focus(m[1], [intent("keys", keys=["ctrl", "v"])], previous)
+        if match(r"undo(?: (?:that|this|it|last(?: action| change)?))?"):
+            return intent("keys", keys=["ctrl", "z"])
+        if match(r"redo(?: (?:that|this|it|last(?: action| change)?))?"):
+            return intent("keys", keys=["ctrl", "y"])
+        if match(r"(?:quick )?save(?: (?:this|it|(?:the )?file|(?:the )?document|changes))?"):
+            return intent("keys", keys=["ctrl", "s"])
+        if match(r"(?:open )?find(?: in page)?"):
+            return intent("keys", keys=["ctrl", "f"])
+
+        # Common tab / navigation / zoom shortcuts.
+        if match(r"(?:open )?(?:a )?new tab"):
+            return intent("keys", keys=["ctrl", "t"])
+        if match(r"close (?:this |the |current )?tab"):
+            return intent("keys", keys=["ctrl", "w"])
+        if match(r"reopen (?:the )?(?:closed |last )?tab"):
+            return intent("keys", keys=["ctrl", "shift", "t"])
+        if match(r"(?:switch to |go to )?(?:the )?next tab"):
+            return intent("keys", keys=["ctrl", "tab"])
+        if match(r"(?:switch to |go to )?(?:the )?(?:previous|prev) tab"):
+            return intent("keys", keys=["ctrl", "shift", "tab"])
+        if match(r"(?:open )?(?:a )?new window"):
+            return intent("keys", keys=["ctrl", "n"])
+        if match(r"(?:refresh|reload)(?: (?:the |this )?(?:page|tab|window))?"):
+            return intent("keys", keys=["f5"])
+        if match(r"zoom in"):
+            return intent("keys", keys=["ctrl", "plus"])
+        if match(r"zoom out"):
+            return intent("keys", keys=["ctrl", "minus"])
+        if match(r"reset zoom"):
+            return intent("keys", keys=["ctrl", "0"])
+        if match(r"(?:go )?back"):
+            return intent("keys", keys=["alt", "left"])
+        if match(r"(?:go )?forward"):
+            return intent("keys", keys=["alt", "right"])
+
         m = match(r"(?:open|go to|navigate to|show) (?:the )?([a-z])(?::)? drive")
+        if m:
+            return intent("open_path", path=m[1].upper() + ":/")
+        m = match(r"(?:open|go to|navigate to|show) (?:the )?([a-z]):[\\/]?")
         if m:
             return intent("open_path", path=m[1].upper() + ":/")
         m = match(r"(?:find|search for|look for|open|show|go to) (?:the )?(.+?) (?:on|in) (?:(?:the )?([a-z])(?::)? drive|(that|this|the current) folder)")
@@ -108,6 +437,11 @@ class CommandParser:
         m = match(r"(?:open|show|go to|navigate to) (?:the )?(?:this pc|my computer|computer)")
         if m:
             return intent("open_location", location="this pc")
+        m = match(r"(?:go to|navigate to|show) (?:the )?(?:windows )?(.+?) settings")
+        if m and m[1].strip().lower() in SETTINGS:
+            return intent("settings", page=m[1].strip().lower())
+        if match(r"(?:go to|navigate to|show) (?:the )?(?:windows )?settings"):
+            return intent("settings", page="settings")
         m = match(r"(?:go to|navigate to|browse) (.+)")
         if m:
             value = unquote(m[1])
@@ -125,7 +459,7 @@ class CommandParser:
             key = value.lower()
             if key.endswith(" settings") and key[:-9] in SETTINGS:
                 return intent("settings", page=key[:-9])
-            if key == "settings":
+            if key in ("settings", "windows settings"):
                 return intent("settings", page="settings")
             if re.match(r"^[A-Za-z]:[\\/]", value):
                 from pathlib import PureWindowsPath
@@ -146,50 +480,102 @@ class CommandParser:
             return intent(
                 "list_" + {"applications": "apps", "buttons": "controls"}.get(m[1].lower(), m[1].lower())
             )
-        if match(r"refresh (?:the )?(?:apps|applications)"):
-            return intent("refresh_apps")
         m = match(r"(?:switch to|focus) (.+)")
         if m:
-            return intent("focus_window", target=unquote(m[1]).lower())
+            target = _normalize_app_target(m[1])
+            if target in _PRONOUN_TARGETS:
+                target = _last_app_target(previous) or ""
+                if not target:
+                    raise ParseError("Name the window to focus, or open an app first.")
+            return intent("focus_window", target=target)
         m = match(r"(close|minimize|maximize|restore) (.+)")
         if m:
-            return intent(m[1].lower() + "_window", target=unquote(m[2]).lower())
-        m = match(r"(?:write|type) (.+)")
-        if m:
-            return intent("type_text", text=unquote(m[1]))
+            target = _normalize_app_target(m[2])
+            if target in _PRONOUN_TARGETS:
+                target = _last_app_target(previous) or ""
+                if not target:
+                    raise ParseError("Name the window to act on, or open an app first.")
+            return intent(m[1].lower() + "_window", target=target)
         m = match(r'send (?:the )?(?:message )?"(.+)"(?: message)?')
         if m:
             return intent("send_message", text=m[1])
         m = match(r"fill (.+?) with (.+)")
         if m:
             return intent("fill_field", label=unquote(m[1]), text=unquote(m[2]))
+        m = match(r'(?:write|type) "(.+)"')
+        if m:
+            return intent("type_text", text=m[1])
+        m = match(r"(?:write|type|enter|put) (.+?) (?:in|into) (?:the )?(.+?)\s+(?:field|box|bar|input|editor)")
+        if m:
+            return intent("fill_field", label=unquote(m[2]), text=unquote(m[1]))
+        m = match(r"(?:write|type) (.+)")
+        if m:
+            return intent("type_text", text=unquote(m[1]))
         m = match(r"save(?: it)? (?:to|as) (.+)")
         if m:
-            path = unquote(m[1])
+            path = normalize_folder_destination(m[1])
             if path.lower() in ("documents", "downloads", "desktop"):
                 # Do not disclose document text through a generated path sent to Jev.
                 path += "/Untitled.txt"
             return intent("save_document", path=path)
-        m = match(r"create (?:a )?folder(?: (?:called|named) (.+?))? in (.+)")
+        # Folder creation with spoken drive & known-folder normalization.
+        m = match(r"(?:create|make) (?:a )?(?:new )?folder (?:in|on|inside|under) (.+?) (?:called|named) (.+)")
+        if m:
+            name = unquote(m[2])
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
+                raise ParseError("Folder name must be one component.")
+            dest = normalize_folder_destination(m[1]).rstrip("/")
+            return intent("mkdir", path=dest + "/" + name)
+        m = match(r"(?:create|make) (?:a )?(?:new )?folder(?: (?:called|named) (.+?))? (?:in|on|inside|under) (.+)")
         if m:
             name = unquote(m[1] or "New folder")
-            if "/" in name or "\\" in name or name in (".", ".."):
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
                 raise ParseError("Folder name must be one component.")
-            return intent("mkdir", path=unquote(m[2]) + "/" + name)
-        m = match(r"create folder (.+)")
+            dest = normalize_folder_destination(m[2]).rstrip("/")
+            return intent("mkdir", path=dest + "/" + name)
+        m = match(r"new folder(?: (?:called|named))? (.+?) (?:in|on|inside|under) (.+)")
         if m:
-            return intent("mkdir", path=unquote(m[1]))
+            name = unquote(m[1])
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
+                raise ParseError("Folder name must be one component.")
+            dest = normalize_folder_destination(m[2]).rstrip("/")
+            return intent("mkdir", path=dest + "/" + name)
+        m = match(r"(?:create|make) (?:a )?(?:new )?folder (.+)")
+        if m:
+            return intent("mkdir", path=normalize_folder_destination(m[1]))
         m = match(r"(?:delete|recycle) (?:file |folder )?(.+)")
         if m:
-            return intent("delete", path=unquote(m[1]))
+            return intent("delete", path=normalize_folder_destination(m[1]))
         m = match(r"(copy|move|rename) (?!mouse\b|the mouse\b)(.+?) to (.+)")
         if m:
-            return intent(m[1].lower(), source=unquote(m[2]), destination=unquote(m[3]))
-        m = match(r"(?:set )?volume(?: to)? (\d{1,3})(?: ?%| percent)?")
+            return intent(
+                m[1].lower(),
+                source=normalize_folder_destination(m[2]),
+                destination=normalize_folder_destination(m[3]),
+            )
+        m = match(r"(?:set )?(?:the )?volume(?: to)? (\d{1,3})(?: ?%| percent)?")
         if m and int(m[1]) <= 100:
             return intent("volume", level=int(m[1]))
-        if text.lower() in ("mute", "mute volume", "unmute", "unmute volume"):
-            return intent("mute", enabled=not text.lower().startswith("unmute"))
+        m = match(
+            r"(?:volume up|(?:turn up|increase|raise) (?:the )?volume|(?:make (?:it |the volume )?)?louder)"
+            r"(?: by (\d{1,3})(?: ?%| percent)?)?"
+        )
+        if m:
+            amount = int(m[1]) if m[1] else 10
+            if 1 <= amount <= 100:
+                return intent("volume", delta=amount)
+        m = match(
+            r"(?:volume down|(?:turn down|decrease|lower) (?:the )?volume|(?:make (?:it |the volume )?)?quieter)"
+            r"(?: by (\d{1,3})(?: ?%| percent)?)?"
+        )
+        if m:
+            amount = int(m[1]) if m[1] else 10
+            if 1 <= amount <= 100:
+                return intent("volume", delta=-amount)
+        if match(r"(?:mute|silence)(?: (?:the )?(?:volume|sound|audio))?|turn off (?:the )?(?:volume|sound|audio)"):
+            return intent("mute", enabled=True)
+        if match(r"unmute(?: (?:the )?(?:volume|sound|audio))?|turn on (?:the )?(?:volume|sound|audio)"):
+            return intent("mute", enabled=False)
         m = match(r"(?:go to|browse|navigate to) (https?://\S+)")
         if m:
             return intent("browse", url=m[1])
@@ -220,7 +606,7 @@ class CommandParser:
         m = match(r"scroll (up|down)(?: (\d{1,2}))?")
         if m:
             return intent("scroll", amount=int(m[2] or 3) * (1 if m[1].lower() == "up" else -1))
-        m = match(r"press (.+)")
+        m = match(r"(?:press|hit) (.+)")
         if m:
             aliases = {
                 "control": "ctrl",
@@ -228,6 +614,9 @@ class CommandParser:
                 "windows": "win",
                 "return": "enter",
                 "delete": "delete",
+                "del": "delete",
+                "pgup": "pageup",
+                "pgdn": "pagedown",
             }
             keys = [aliases.get(k, k) for k in re.split(r"[+\s]+", m[1].lower())]
             allowed = {
@@ -249,15 +638,21 @@ class CommandParser:
                 "end",
                 "pageup",
                 "pagedown",
+                "plus",
+                "minus",
+                "add",
+                "subtract",
+                "equal",
+                "equals",
             }
             if len(keys) > 5 or any(
                 k not in allowed and not re.fullmatch(r"[a-z0-9]|f(?:[1-9]|1[0-2])", k) for k in keys
             ):
                 raise ParseError("Unsupported keyboard key.")
             return intent("keys", keys=keys)
-        if text.lower() in ("screenshot", "take a screenshot"):
-            return intent("screenshot")
-        m = match(r"wait (\d{1,2})(?: seconds?)?")
+        if match(r"(?:wait|pause|sleep) (?:for )?(?:a|one) second"):
+            return intent("wait", seconds=1)
+        m = match(r"(?:wait|pause|sleep)(?: for)? (\d{1,2})(?: seconds?| s)?")
         if m and int(m[1]) <= 30:
             return intent("wait", seconds=int(m[1]))
         m = match(r"wait for (?:file )?(.+)")

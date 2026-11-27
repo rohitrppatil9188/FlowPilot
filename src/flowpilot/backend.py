@@ -290,6 +290,8 @@ class WindowsBackend:
             )
         if step.kind in ("click", "fill_field"):
             return self.observe(query=step.args["label"])
+        if step.kind in ("type_text", "clear_text", "keys", "save_document") and getattr(self, "uia", None) is not None:
+            return self.observe()
         return self.native.observe()
 
     def _browser_binding(self, observation):
@@ -394,8 +396,10 @@ class WindowsBackend:
                 self.native.control(control, hwnd), hwnd)]
             actions = self.candidates(Intent(native_kind, args), replace(observation, controls=controls, browser={}))
             return [replace(action, args={**action.args, "_native_browser": binding}) for action in actions]
-        if (kind in ("click", "type_text", "fill_field", "keys", "save_document")
+        if (kind in ("click", "type_text", "fill_field", "keys", "save_document", "clear_text")
             and getattr(self, "uia", None) is not None and observation.uia_generation and hwnd):
+            if kind == "save_document":
+                args["path"] = str(self.boundary.resolve(args["path"], operation="save_document"))
             choices = [args]
             if kind in ("click", "fill_field"):
                 controls = [control for control in observation.controls if kind == "click"
@@ -417,7 +421,10 @@ class WindowsBackend:
             else (("source", "destination") if kind in ("copy", "move", "rename") else ())
         )
         for key in file_keys:
-            args[key] = str(self.boundary.resolve(args[key], operation=kind))
+            resolved = self.boundary.resolve(args[key], operation=kind)
+            args[key] = str(resolved)
+            if kind == "mkdir" and not any(resolved.is_relative_to(root) for root in self.boundary.roots):
+                args["_outside_roots"] = True
         if kind == "open_path":
             args["path"] = str(resolve_folder(args["path"], self.boundary.aliases))
         if kind == "find_local":
@@ -614,10 +621,10 @@ class WindowsBackend:
             args["url"] = validate_url(
                 args.get("url") or "https://www.google.com/search?q=" + quote_plus(args["query"])
             )
-        desktop_kinds = {"type_text", "keys", "scroll", "mouse_move", "mouse_click", "save_document"}
+        desktop_kinds = {"type_text", "clear_text", "keys", "scroll", "mouse_move", "mouse_click", "save_document"}
         if kind in desktop_kinds and not hwnd:
             raise AutomationError("No target window. Focus an application before summoning the palette.")
-        if kind in ("type_text", "save_document"):
+        if kind in ("type_text", "save_document", "clear_text"):
             self.native.ensure_safe(hwnd)
             editor = self.native.editor(hwnd)
             self.native.check_password(editor)
@@ -626,16 +633,16 @@ class WindowsBackend:
                 args["_auto_input_empty"] = self.native.safe_empty_input(hwnd, editor, args["text"])
         if kind == "keys":
             self.native.ensure_safe(hwnd)
-            # Select All means document/field selection. After a button click,
-            # resolve a unique editor in this same window instead of sending it
-            # to the button. Multiple unfocused editors remain ambiguous.
+            # Select All / clipboard shortcuts resolve a unique editor in this window
+            # instead of firing against an unrelated toolbar button.
             control = (
-                self.native.editor(hwnd)
-                if args["keys"] == ["ctrl", "a"]
-                else self.native.focused_control(hwnd)
+                self.native.keys_target(hwnd, args["keys"])
+                if hasattr(self.native, "keys_target")
+                else (self.native.editor(hwnd) if args["keys"] == ["ctrl", "a"] else self.native.focused_control(hwnd))
             )
+            self.native.check_password(control)
             args["_keys_control"] = self.native.editor_metadata(control)
-            args["_safe_keys"] = args["keys"] == ["ctrl", "a"] and args["_keys_control"]["type"] in (
+            args["_safe_keys"] = args["keys"] in (["ctrl", "a"], ["ctrl", "c"]) and args["_keys_control"]["type"] in (
                 "Edit",
                 "Document",
             )
@@ -653,7 +660,7 @@ class WindowsBackend:
                 args,
                 description,
                 hwnd if kind in desktop_kinds else 0,
-                retry_safe=kind in ("mkdir", "volume", "mute", "wait"),
+                retry_safe=kind in ("mkdir", "mute", "wait") or (kind == "volume" and "delta" not in args),
             )
         ]
 
@@ -665,6 +672,8 @@ class WindowsBackend:
             visual.validate(action, self.candidate_cancel)
             return
         if action.args.get("_actor_bound"):
+            if action.kind == "save_document":
+                self.boundary.resolve(action.args["path"], operation="save_document")
             self.uia.call("legacy_validate", self._uia_request(action), cancel=self.candidate_cancel,
                           generation=action.args["_uia_generation"])
             return
@@ -784,6 +793,8 @@ class WindowsBackend:
         if step.kind == "mkdir":
             return Path(action.args["path"]).is_dir()
         if step.kind in ("volume", "mute"):
+            if step.kind == "volume" and "level" not in step.args:
+                return False
             from pycaw.pycaw import AudioUtilities
             endpoint = AudioUtilities.GetSpeakers().EndpointVolume
             return abs(endpoint.GetMasterVolumeLevelScalar() * 100 - step.args["level"]) < 1 if step.kind == "volume" else bool(endpoint.GetMute()) == step.args["enabled"]
@@ -995,6 +1006,8 @@ class WindowsBackend:
                 hwnd, a["text"], a.get("_editor"), require_empty=bool(a.get("_auto_input_empty")), cancel=cancel,
                 guard=(lambda: self.native_browser.validate(a["_native_browser"])) if "_native_browser" in a else None,
             )
+        if kind == "clear_text":
+            return self.native.clear_text(hwnd, a.get("_editor"), cancel=cancel)
         if kind == "send_message":
             return self.messages.send(hwnd, a, cancel)
         if kind == "wait_file":
@@ -1024,13 +1037,30 @@ class WindowsBackend:
 
             endpoint = AudioUtilities.GetSpeakers().EndpointVolume
             if kind == "volume":
-                endpoint.SetMasterVolumeLevelScalar(a["level"] / 100, None)
+                if "delta" in a:
+                    current = round(endpoint.GetMasterVolumeLevelScalar() * 100)
+                    target = max(0, min(100, int(current + a["delta"])))
+                else:
+                    target = max(0, min(100, int(a["level"])))
+                endpoint.SetMasterVolumeLevelScalar(target / 100, None)
+                actual = endpoint.GetMasterVolumeLevelScalar() * 100
+                verified = abs(actual - target) < 1.5
                 return Result(
-                    abs(endpoint.GetMasterVolumeLevelScalar() * 100 - a["level"]) < 1,
-                    f"Volume verified at {a['level']}%",
+                    verified,
+                    f"Volume verified at {target}%",
+                    operation="volume",
+                    effect_verified=verified,
+                    evidence={"level": target},
                 )
             endpoint.SetMute(int(a["enabled"]), None)
-            return Result(bool(endpoint.GetMute()) == a["enabled"], "Mute state verified")
+            verified = bool(endpoint.GetMute()) == a["enabled"]
+            return Result(
+                verified,
+                "Mute state verified",
+                operation="mute",
+                effect_verified=verified,
+                evidence={"enabled": bool(a["enabled"])},
+            )
         if kind == "settings":
             os.startfile("ms-settings:" + SETTINGS[a["page"]])
             for _ in range(40):
@@ -1040,7 +1070,11 @@ class WindowsBackend:
                 if w:
                     self.native.target = w["hwnd"]
                     return Result(
-                        True, "Settings window appeared; requested page URI dispatched: " + a["page"]
+                        True,
+                        "Settings window appeared; requested page URI dispatched: " + a["page"],
+                        operation="settings",
+                        effect_verified=True,
+                        evidence={"page": a["page"]},
                     )
             return Result(False, "Settings did not appear")
         if kind in ("browse", "web_search", "browser_result"):
@@ -1069,16 +1103,29 @@ class WindowsBackend:
             )
         if kind in ("keys", "scroll", "mouse_click"):
             self.native.focus(hwnd)
-            before = self.native.fingerprint(hwnd)
             if kind == "keys":
                 control = self.native.bound_editor(hwnd, a["_keys_control"])
+                if hasattr(self.native, "dispatch_keys"):
+                    return self.native.dispatch_keys(
+                        hwnd, a["keys"], control, safe_keys=bool(a.get("_safe_keys")), cancel=cancel,
+                    )
+                before = self.native.fingerprint(hwnd)
                 control.set_focus()
                 if not control.has_keyboard_focus():
                     raise AutomationError("Approved keyboard target did not receive focus; no keys sent.")
                 if a["keys"] == ["ctrl", "a"] and a.get("_safe_keys"):
                     return self.native.select_all(control)
                 self.native.input.hotkey(*["winleft" if k == "win" else k for k in a["keys"]])
-            elif kind == "scroll":
+                time.sleep(0.25)
+                changed = self.native.fingerprint(hwnd) != before
+                return Result(
+                    changed,
+                    "Desktop accessibility state changed"
+                    if changed
+                    else "Input dispatched; resulting state cannot be verified",
+                )
+            before = self.native.fingerprint(hwnd)
+            if kind == "scroll":
                 scrolled = False
                 try:
                     editor = self.native.editor(hwnd)
@@ -1116,8 +1163,13 @@ class WindowsBackend:
             self.config.runtime.mkdir(parents=True, exist_ok=True)
             dest = self.config.runtime / f"screenshot-{time.time_ns()}.png"
             ImageGrab.grab(all_screens=True).save(dest)
+            verified = dest.is_file() and dest.stat().st_size > 0
             return Result(
-                dest.is_file() and dest.stat().st_size > 0, "Screenshot saved locally: " + str(dest)
+                verified,
+                "Screenshot saved locally: " + str(dest),
+                operation="screenshot",
+                effect_verified=verified,
+                evidence={"path": str(dest)} if verified else {},
             )
         if kind == "wait":
             if cancel.wait(a["seconds"]):

@@ -16,6 +16,7 @@ REQUIREMENT_KINDS = frozenset((
     "unresolved", "visit", "select", "activate", "invoke", "open_app", "open_path",
     "focus_window", "maximize_window", "minimize_window", "restore_window", "close_window",
     "quit_app", "folder_exists", "new_file", "saved_file", "field_value", "wait", "control_property",
+    "screenshot", "volume", "mute", "settings", "clear_text",
 ))
 
 
@@ -112,9 +113,9 @@ def classify(requirement):
     from .goals import _quoted
 
     text = re.sub(r"^(?:(?:please|could you|can you|i want you to)\s+)+", "", requirement.text, flags=re.I).strip(" .")
-    scoped = re.fullmatch(r"(?:in|within|using)\s+(.+?)(?:,\s*|\s+)"
+    scoped = re.fullmatch(r"(?:in|on|within|using)\s+(.+?)(?:,\s*|\s+)"
         r"(?=(?:go to|go from|navigate to|navigate from|show|reach|visit|open|create|make|type|write|enter|put|"
-        r"select|choose|activate|click|invoke|press)\b)(.+)", text, re.I)
+        r"clear|erase|wipe|empty|select|choose|activate|click|invoke|press)\b)(.+)", text, re.I)
     if scoped:
         requirement.binding["requested_app"] = scoped.group(1)
         text = scoped.group(2)
@@ -145,10 +146,91 @@ def classify(requirement):
             and protected[0][1] == len(text) and Path(quoted[0]).is_absolute()):
         requirement.kind, requirement.expected = "open_path", quoted[0]
         return
-    folder = re.fullmatch(r"(?:create|make|ensure)\s+(?:a\s+)?(?:new\s+)?folder\s+(.+)", text, re.I)
-    if folder and quoted and Path(quoted[0]).is_absolute():
-        requirement.kind, requirement.expected = "folder_exists", quoted[0]
+    if re.fullmatch(
+        r"(?:take\s+(?:a\s+)?|capture\s+(?:a\s+|the\s+)?|grab\s+(?:a\s+)?|snap\s+(?:a\s+)?)?screen\s*shot"
+        r"|capture\s+(?:the\s+)?screen",
+        text,
+        re.I,
+    ):
+        requirement.kind, requirement.expected, requirement.persistent = "screenshot", "screenshot", False
         return
+    cleared = re.fullmatch(
+        r"(?:clear|erase|wipe|empty)\s+(?:all\s+(?:the\s+)?|the\s+)?"
+        r"(?:text|texts|things|everything|all(?:\s+(?:text|texts|things|content|contents))?|"
+        r"content|contents|editor|document|field|input|box|page|it)"
+        r"(?:\s+(?:in|on|from)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application|window))?)?",
+        text,
+        re.I,
+    )
+    if cleared:
+        requirement.kind, requirement.expected, requirement.persistent = "clear_text", "empty", False
+        if cleared.group(1):
+            requirement.binding["requested_app"] = cleared.group(1).strip()
+        return
+    muted = re.fullmatch(
+        r"(?:mute|silence)(?:\s+(?:the\s+)?(?:volume|sound|audio))?|turn\s+off\s+(?:the\s+)?(?:volume|sound|audio)",
+        text,
+        re.I,
+    )
+    if muted:
+        requirement.kind, requirement.expected, requirement.persistent = "mute", "true", False
+        return
+    unmuted = re.fullmatch(
+        r"unmute(?:\s+(?:the\s+)?(?:volume|sound|audio))?|turn\s+on\s+(?:the\s+)?(?:volume|sound|audio)",
+        text,
+        re.I,
+    )
+    if unmuted:
+        requirement.kind, requirement.expected, requirement.persistent = "mute", "false", False
+        return
+    vol_abs = re.fullmatch(r"(?:set\s+)?(?:the\s+)?volume(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?", text, re.I)
+    if vol_abs and int(vol_abs.group(1)) <= 100:
+        requirement.kind, requirement.expected, requirement.persistent = "volume", str(int(vol_abs.group(1))), False
+        return
+    vol_rel = re.fullmatch(
+        r"(?:volume\s+(?:up|down)|(?:turn\s+(?:up|down)|increase|decrease|raise|lower)\s+(?:the\s+)?volume|"
+        r"(?:make\s+(?:it\s+|the\s+volume\s+)?)?(?:louder|quieter))(?:\s+by\s+(\d{1,3})(?:\s*%| percent)?)?",
+        text,
+        re.I,
+    )
+    if vol_rel:
+        requirement.kind, requirement.expected, requirement.persistent = "volume", "adjusted", False
+        return
+    settings_match = re.fullmatch(
+        r"(?:open|launch|start|go\s+to|show)\s+(?:the\s+)?(?:windows\s+)?(?:(.+?)\s+)?settings",
+        text,
+        re.I,
+    )
+    if settings_match:
+        from .native import SETTINGS
+
+        page = (settings_match.group(1) or "settings").strip().lower()
+        if page in SETTINGS:
+            requirement.kind, requirement.expected, requirement.persistent = "settings", page, False
+            return
+    folder = re.fullmatch(r"(?:create|make|ensure)\s+(?:a\s+)?(?:new\s+)?folder\s+(.+)", text, re.I)
+    if folder:
+        from .config import known_folders
+        from .parser import CommandParser, ParseError
+
+        try:
+            parsed = CommandParser().parse(text)
+            if len(parsed.steps) == 1 and parsed.steps[0].kind == "mkdir":
+                raw = parsed.steps[0].args["path"].replace("\\", "/")
+                parts = raw.split("/", 1)
+                aliases = known_folders()
+                if parts[0].lower() in aliases:
+                    resolved = Path(aliases[parts[0].lower()]) / parts[1] if len(parts) == 2 else Path(aliases[parts[0].lower()])
+                else:
+                    resolved = Path(raw)
+                if resolved.is_absolute():
+                    requirement.kind, requirement.expected = "folder_exists", str(resolved)
+                    return
+        except (ParseError, ValueError):
+            pass
+        if quoted and Path(quoted[0]).is_absolute() and not re.search(r"\b(?:in|on|inside|under)\s*$", "".join(masked)[:protected[0][0]], re.I):
+            requirement.kind, requirement.expected = "folder_exists", quoted[0]
+            return
     new_file = re.fullmatch(r"(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|document)(?:\s+.+)?", text, re.I)
     if new_file:
         requirement.kind = "new_file"
@@ -222,23 +304,66 @@ class TaskProgress:
     @classmethod
     def from_goal(cls, context):
         from .goals import _quoted
+        from .parser import _IDIOMATIC_AND_PAIRS, _PRONOUN_TARGETS, VERBS
 
         goal = getattr(context, "command", None) or context.public_goal
         _, _, _, protected = _quoted(goal)
         masked = list(goal)
         for start, end, _ in protected:
             masked[start:end] = "\x00" * (end - start)
-        cuts = list(re.finditer(r"\b(?:and(?:\s+then)?|then)\b|[;\n]", "".join(masked), re.I))
+        masked_text = "".join(masked)
+        split_pattern = re.compile(
+            r",\s*(?:(?:and(?:\s+then)?|then|after\s+that)\s+)?(?=(?:(?:please|just)\s+)?" + VERBS + r")"
+            r"|\b(?:and(?:\s+then)?|then|after\s+that)\b|[;\n]",
+            re.I,
+        )
+        scope_head = re.compile(r"^(?:in|on|within|using)\s+.+$", re.I)
+        cuts = []
+        last_end = 0
+        for m in split_pattern.finditer(masked_text):
+            head = goal[last_end:m.start()].strip()
+            sep = m.group(0)
+            is_bare_comma = sep.lstrip().startswith(",") and not re.search(
+                r"\b(?:and|then|after\s+that)\b", sep, re.I
+            )
+            if is_bare_comma and (not head or scope_head.fullmatch(head)):
+                continue
+            if re.fullmatch(r"and", sep.strip(), re.I) and head:
+                prev_words = re.findall(r"[A-Za-z]+", head)
+                next_word = re.match(r"\s*([A-Za-z]+)", goal[m.end():])
+                if (
+                    prev_words
+                    and next_word
+                    and (prev_words[-1].lower(), next_word.group(1).lower()) in _IDIOMATIC_AND_PAIRS
+                ):
+                    continue
+            cuts.append(m)
+            last_end = m.end()
         ranges = list(zip([0, *(m.end() for m in cuts)], [*(m.start() for m in cuts), len(goal)]))
         requirements = []
         for start, end in ranges:
             while start < end and goal[start].isspace():
                 start += 1
-            while end > start and goal[end - 1].isspace():
+            while end > start and (goal[end - 1].isspace() or goal[end - 1] == ","):
                 end -= 1
             if start < end:
                 item = Requirement("r" + str(len(requirements)), goal[start:end], start, end)
                 classify(item)
+                if (
+                    item.kind in ("close_window", "quit_app", "minimize_window", "maximize_window", "restore_window", "focus_window")
+                    and isinstance(item.expected, str)
+                    and normalized(item.expected) in _PRONOUN_TARGETS
+                ):
+                    prior_app = next(
+                        (
+                            prev.expected
+                            for prev in reversed(requirements)
+                            if prev.kind in ("open_app", "focus_window") and isinstance(prev.expected, str)
+                        ),
+                        None,
+                    )
+                    if prior_app:
+                        item.expected = prior_app
                 requirements.append(item)
         for item in requirements[:-1]:
             if item.kind in ("visit", "select", "focus_window"):
@@ -304,6 +429,8 @@ class TaskProgress:
             item.binding.update(binding)
         if persistent is not None:
             item.persistent = persistent
+        elif kind in ("wait", "screenshot", "volume", "mute", "settings", "clear_text"):
+            item.persistent = False
         return item
 
     def bind_outcome(self, requirement_id, spec, observation=None, *, action=None):
@@ -410,15 +537,49 @@ class TaskProgress:
                     path = Path(item.expected)
                     verified = self._output_matches(item) or bool(item.binding.get("saved_sha256") and path.is_file()
                                     and hashlib.sha256(path.read_bytes()).hexdigest() == item.binding["saved_sha256"])
+                elif item.kind in ("invoke", "activate", "wait", "screenshot", "volume", "mute", "settings", "clear_text"):
+                    verified = item.verified
                 elif reader is not None and (item.binding or item.kind == "open_app"):
                     verified = reader(item) is True
-                elif item.kind in ("invoke", "activate", "wait"):
-                    verified = item.verified
             except (OSError, AutomationError, ValueError):
                 verified = False
             item.verified = bool(verified)
             if verified:
                 item.evidence_class = item.evidence_class or "code"
+
+    @staticmethod
+    def _matches_direct_receipt(item, action, receipt, name):
+        if action.kind != item.kind or receipt.evidence_class != "code":
+            return False
+        if item.kind == "screenshot":
+            return receipt.effect_verified is not False
+        if item.kind == "clear_text":
+            if receipt.effect_verified is not True:
+                return False
+            requested_app = item.binding.get("requested_app")
+            if requested_app:
+                title = action.args.get("_title", "")
+                if not (target_matches(requested_app, name) or target_matches(requested_app, title)):
+                    return False
+            return True
+        if item.kind == "volume":
+            if receipt.effect_verified is False:
+                return False
+            if isinstance(item.expected, str) and item.expected.isdigit():
+                target = int(item.expected)
+                actual = receipt.evidence.get("level", action.args.get("level"))
+                return actual == target
+            if isinstance(item.expected, int):
+                actual = receipt.evidence.get("level", action.args.get("level"))
+                return actual == item.expected
+            delta = action.args.get("delta")
+            return type(delta) is int and delta != 0 and receipt.effect_verified is True
+        if item.kind == "mute":
+            expected_mute = item.expected == "true" if isinstance(item.expected, str) else bool(item.expected)
+            return receipt.effect_verified is not False and bool(action.args.get("enabled")) == expected_mute
+        if item.kind == "settings":
+            return receipt.effect_verified is not False and action.args.get("page") == item.expected
+        return False
 
     def record(self, action, receipt, observation=None):
         # Model visual judgments remain recorded separately from code evidence.
@@ -458,6 +619,9 @@ class TaskProgress:
                     }[item.kind] and action.args.get("path") == item.expected
                     if named or path:
                         item.binding.update(kind=action.kind, args=dict(action.args), hwnd=action.target_hwnd)
+                    elif self._matches_direct_receipt(item, action, receipt, name):
+                        item.binding.update(kind=action.kind, args=dict(action.args), hwnd=action.target_hwnd)
+                        item.verified, item.evidence_class = not blocked, receipt.evidence_class
                 continue
             verified = False
             if item.kind in ("invoke", "activate"):
@@ -472,6 +636,8 @@ class TaskProgress:
                                  or target_matches(item.binding["requested_label"], name)))
             elif item.kind == "wait":
                 verified = action.kind == "wait" and action.args.get("seconds") == item.expected
+            elif item.kind in ("screenshot", "clear_text", "volume", "mute", "settings"):
+                verified = self._matches_direct_receipt(item, action, receipt, name)
             elif item.kind == "saved_file":
                 if action.kind == "save_document" and action.args.get("path") == item.expected and Path(item.expected).is_file():
                     item.binding["saved_sha256"] = hashlib.sha256(Path(item.expected).read_bytes()).hexdigest()

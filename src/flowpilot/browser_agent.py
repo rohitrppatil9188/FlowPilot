@@ -13,9 +13,37 @@ _VERBS = r"(?:open|go|navigate|visit|click|press|fill|type|enter|select|choose|c
 _URL = re.compile(r"(?:https?://|www\.)[^\s\"<>]+|\b[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?::\d+)?(?:/[^\s\"<>]*)?", re.I)
 
 
+_NON_BROWSER_STEP = re.compile(
+    r"^(?:(?:please|can\s+you|could\s+you|just)\s+)*("
+    r"(?:take\s+(?:a\s+)?|capture\s+(?:a\s+|the\s+)?|grab\s+(?:a\s+)?|snap\s+(?:a\s+)?)?screen\s*shot$"
+    r"|capture\s+(?:the\s+)?screen$"
+    r"|(?:create|make)\s+(?:a\s+)?(?:new\s+)?folder\b"
+    r"|(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?\d+"
+    r"|volume\s+(?:up|down)(?:\s+by\s+\d+(?:\s*%| percent)?)?$"
+    r"|(?:increase|decrease|turn\s+up|turn\s+down|raise|lower)\s+(?:the\s+)?volume(?:\s+by\s+\d+(?:\s*%| percent)?)?$"
+    r"|(?:un)?mute(?:\s+(?:the\s+)?(?:volume|sound|audio))?$"
+    r"|open\s+(?:the\s+)?(?:windows\s+|display\s+|sound\s+|bluetooth\s+|wi-?fi\s+|network\s+|apps\s+|privacy\s+|update\s+|battery\s+|storage\s+)?settings$"
+    r"|(?:open|go\s+to|navigate\s+to|show)\s+(?:the\s+)?[a-z](?::)?\s+drive$"
+    r"|(?:close|minimize|maximize|restore|quit|exit)\s+(?:the\s+)?(?:google\s+chrome|chrome|browser|it|this\s+window)$"
+    r")",
+    re.I,
+)
+
+
+def _has_non_browser_desktop_step(public_text):
+    segments = re.split(
+        r"\s*(?:;\s*|,\s*(?:(?:and(?:\s+then)?|then|after\s+that)\s+)?|\b(?:and(?:\s+then)?|then|after\s+that)\b)\s*",
+        public_text.rstrip(".!?").strip(),
+        flags=re.I,
+    )
+    return any(_NON_BROWSER_STEP.match(seg.strip()) for seg in segments if seg.strip())
+
+
 def browser_task(command, *, active=False, browser_only=False):
     text = GoalContext.from_text(command).public_goal.strip()
     if re.match(r"^desktop\s*:", text, re.I):
+        return False
+    if not browser_only and _has_non_browser_desktop_step(text):
         return False
     if browser_only or re.match(r"^(?:please\s+)?(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\b", text, re.I):
         return True
