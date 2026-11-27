@@ -106,6 +106,28 @@ def _freeze(value):
     return (type(value).__name__, repr(value))
 
 
+def _unquoted_field_values(context, current=None):
+    """Extract explicit unquoted search/field values for Jev-only mode when no quoted payloads exist."""
+    if context.payloads:
+        return ()
+    text = (getattr(current, "text", None) or context.public_goal or "").strip().rstrip(".!?")
+    if not text:
+        return ()
+    # Truncate trailing multi-step clauses if current requirement wasn't already split.
+    text = re.split(r"\s+(?:and\s+then|and|then)\s+|[,;]", text, maxsplit=1, flags=re.I)[0].strip()
+    for pattern in (
+        r"\bfill\s+(?:the\s+)?[^,;]+?\s+with\s+(.+?)$",
+        r"\b(?:type|write|enter)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?[^,;]+?(?:\s+(?:field|box|bar|input|search|editor))?$",
+        r"\b(?:search(?:\s+for)?|find)\s+(?:the\s+)?(.+?)(?:\s+(?:in|on)\s+(?:the\s+)?[^,;]+)?$",
+    ):
+        m = re.search(pattern, text, re.I)
+        if m:
+            candidate = m.group(1).strip(" \"'.,!?")
+            if 1 <= len(candidate) <= 120:
+                return (candidate,)
+    return ()
+
+
 class GoalCandidates:
     def __init__(self, backend, planner=None):
         self.backend, self.planner = backend, planner
@@ -151,6 +173,8 @@ class GoalCandidates:
         actions, seen, errors, app_bindings = [], set(), [], {}
         readonly_inputs = bool(getattr(self.backend, "candidate_inputs_read_only", False))
 
+        allowed_texts = set(context.payloads) | set(_unquoted_field_values(context, getattr(self.progress, "requirements", None) and next((r for r in self.progress.requirements if not r.verified), None)))
+
         def bind(intent, state=observation, accept=None):
             self._check_cancel()
             if len(actions) >= MAX_CANDIDATES or intent.kind in ("keys", "type_text", "fill_field") and not readonly_inputs:
@@ -178,9 +202,11 @@ class GoalCandidates:
                     continue
                 arguments = {**action.args, "_goal_payloads": context.payloads}
                 if action.kind in ("type_text", "browser_fill", "set_value"):
-                    if arguments.get("text") not in context.payloads:
+                    text_val = arguments.get("text")
+                    if text_val not in allowed_texts:
                         continue
-                    arguments["_payload_index"] = context.payloads.index(arguments["text"]) + 1
+                    if text_val in context.payloads:
+                        arguments["_payload_index"] = context.payloads.index(text_val) + 1
                 key = (action.kind, _freeze(arguments), action.target_hwnd)
                 if action.kind in ("type_text", "browser_fill", "set_value"):
                     editor = arguments.get("_editor", arguments.get("control", {}))
@@ -226,13 +252,18 @@ class GoalCandidates:
         self.filtered_controls = 0
         if history and not self.expand_controls:
             previous = history[-1]
-            if previous.get("verified") is True and previous.get("kind") in ("click", "keys") and previous.get("_foreground_before") == observation.foreground:
+            if (previous.get("verified") is True
+                    and previous.get("kind") in ("click", "keys", "invoke", "expand")
+                    and previous.get("_foreground_before") == observation.foreground):
                 before = {tuple(rid) for rid in previous.get("_control_ids_before", ())}
                 revealed = [c for c in controls if tuple(c.get("runtime_id", ())) not in before and not c.get("window_chrome")]
                 if before and revealed:
                     self.filtered_controls = len(controls) - len(revealed)
                     controls = revealed
-        payloads = [p for p in context.payloads if p and p not in parameters]
+        unquoted = _unquoted_field_values(context, current)
+        payloads = [p for p in context.payloads if p and p not in parameters] + [
+            u for u in unquoted if u and u not in parameters and u not in context.payloads
+        ]
         if managed and observation.browser.get("controls"):
             self.backend.browser.begin_candidates()
             for control in observation.browser["controls"]:

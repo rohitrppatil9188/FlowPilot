@@ -24,7 +24,7 @@ _NON_BROWSER_STEP = re.compile(
     r"|(?:un)?mute(?:\s+(?:the\s+)?(?:volume|sound|audio))?$"
     r"|open\s+(?:the\s+)?(?:windows\s+|display\s+|sound\s+|bluetooth\s+|wi-?fi\s+|network\s+|apps\s+|privacy\s+|update\s+|battery\s+|storage\s+)?settings$"
     r"|(?:open|go\s+to|navigate\s+to|show)\s+(?:the\s+)?[a-z](?::)?\s+drive$"
-    r"|(?:close|minimize|maximize|restore|quit|exit)\s+(?:the\s+)?(?:google\s+chrome|chrome|browser|it|this\s+window)$"
+    r"|(?:close|minimize|maximize|restore|quit|exit)\s+(?!this\s+tab\b|the\s+tab\b|current\s+tab\b|tab\b).+$"
     r")",
     re.I,
 )
@@ -39,6 +39,34 @@ def _has_non_browser_desktop_step(public_text):
     return any(_NON_BROWSER_STEP.match(seg.strip()) for seg in segments if seg.strip())
 
 
+_KNOWN_WEB_SITES = {
+    "youtube": "https://www.youtube.com",
+    "gmail": "https://mail.google.com",
+    "google": "https://www.google.com",
+    "github": "https://github.com",
+    "wikipedia": "https://www.wikipedia.org",
+    "reddit": "https://www.reddit.com",
+    "amazon": "https://www.amazon.com",
+    "netflix": "https://www.netflix.com",
+    "linkedin": "https://www.linkedin.com",
+    "twitter": "https://x.com",
+    "stackoverflow": "https://stackoverflow.com",
+    "stack overflow": "https://stackoverflow.com",
+    "instagram": "https://www.instagram.com",
+    "facebook": "https://www.facebook.com",
+    "twitch": "https://www.twitch.tv",
+    "perplexity": "https://www.perplexity.ai",
+    "duckduckgo": "https://duckduckgo.com",
+    "bing": "https://www.bing.com",
+}
+_KNOWN_WEB_SITE_RE = re.compile(
+    r"^(?:(?:please|can\s+you|could\s+you|just)\s+)*(?:go\s+to|navigate\s+to|visit|open)\s+(?:the\s+)?("
+    + "|".join(re.escape(k) for k in sorted(_KNOWN_WEB_SITES, key=len, reverse=True))
+    + r")(?:\s+(?:website|site|page))?$",
+    re.I,
+)
+
+
 def browser_task(command, *, active=False, browser_only=False):
     text = GoalContext.from_text(command).public_goal.strip()
     if re.match(r"^desktop\s*:", text, re.I):
@@ -51,7 +79,13 @@ def browser_task(command, *, active=False, browser_only=False):
         return True
     if re.match(r"^(?:please\s+)?(?:search (?:the )?web|web search)\b", text, re.I):
         return True
-    first = re.split(r"\b(?:and|then)\b", text, maxsplit=1, flags=re.I)[0]
+    first = re.split(r"\b(?:and|then)\b|[,;]", text, maxsplit=1, flags=re.I)[0].strip()
+    if re.search(r"\bin\s+(?:the\s+)?(?:browser|chrome)\b", first, re.I):
+        return True
+    if re.match(r"^(?:please\s+)?(?:switch|go)\s+to\s+.+\s+tab\b", first, re.I):
+        return True
+    if _KNOWN_WEB_SITE_RE.match(first):
+        return True
     if _URL.match(first):
         return True
     if _URL.search(first) and re.match(r"^(?:please\s+)?(?:go|open|navigate|visit|https?://|www\.)", first, re.I):
@@ -77,7 +111,7 @@ def _literal(text):
 
 def _target(text):
     text = re.sub(r"^(?:the|a|an)\s+", "", _literal(text).rstrip(".!?"), flags=re.I)
-    return re.sub(r"\s+(?:button|link|field|textbox|text box|tab|page|section)$", "", text, flags=re.I).strip()
+    return re.sub(r"\s+(?:button|link|field|textbox|text box|tab|page|website|site|section)$", "", text, flags=re.I).strip()
 
 
 @dataclass(frozen=True)
@@ -107,6 +141,7 @@ def browser_steps(command):
             continue
         text = re.sub(r"^(?:please\s+|can you\s+|could you\s+)", "", source, flags=re.I)
         text = re.sub(r"^(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\s*[:,]?\s*", "", text, flags=re.I)
+        text = re.sub(r"\s+(?:in|on)\s+(?:the\s+)?(?:browser|chrome)$", "", text, flags=re.I)
         text = re.sub(r"^(?:please\s+|can you\s+|could you\s+)", "", text, flags=re.I)
         if re.fullmatch(r"(?:open|start|launch|use)(?:\s+(?:the|a))?\s+(?:chrome|browser|google chrome)", text, re.I) or not text:
             step = BrowserStep(source, "launch")
@@ -126,8 +161,8 @@ def browser_steps(command):
             step = BrowserStep(source, "select", _target(found[2]), _literal(found[1]))
         elif (found := re.match(r"^(uncheck|check)\s+(.+)$", text, re.I)):
             step = BrowserStep(source, found[1].lower(), _target(found[2]))
-        elif re.match(r"^switch\b", text, re.I):
-            step = BrowserStep(source, "switch_tab", _target(re.sub(r"^switch\s+(?:to\s+)?", "", text, flags=re.I)))
+        elif re.match(r"^(?:switch\b|go\s+to\s+.+\s+tab\b)", text, re.I):
+            step = BrowserStep(source, "switch_tab", _target(re.sub(r"^(?:switch|go)\s+(?:to\s+)?", "", text, flags=re.I)))
         elif (found := re.match(r"^(?:search(?:\s+the)?(?:\s+web)?|web search)(?:\s+for)?\s+(.+)$", text, re.I)):
             step = BrowserStep(source, "search", target="web" if re.search(r"\bweb\b", text, re.I) else "page",
                                value=_literal(found[1]))
@@ -140,7 +175,12 @@ def browser_steps(command):
             step = BrowserStep(source, "navigate", value=validate_url(value if "://" in value else "https://" + value))
         else:
             target = re.sub(r"^(?:go(?:\s+to)?|navigate(?:\s+to)?|visit|open)\s+", "", text, flags=re.I)
-            step = BrowserStep(source, "visit", _target(target))
+            cleaned_target = _target(target)
+            known_url = _KNOWN_WEB_SITES.get(cleaned_target.casefold())
+            if known_url:
+                step = BrowserStep(source, "navigate", value=validate_url(known_url))
+            else:
+                step = BrowserStep(source, "visit", cleaned_target)
         if step.kind in ("visit", "click", "fill", "select", "switch_tab", "check", "uncheck") and not step.target:
             raise AutomationError("Name the browser control or destination in this step.")
         result.append(step)

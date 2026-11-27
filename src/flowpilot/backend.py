@@ -1062,12 +1062,28 @@ class WindowsBackend:
                 evidence={"enabled": bool(a["enabled"])},
             )
         if kind == "settings":
+            def _is_settings_window(win):
+                if not window_is_main(win) or win.get("cloaked"):
+                    return False
+                proc = (win.get("process") or "").casefold()
+                if proc == "systemsettings.exe":
+                    return True
+                if proc == "applicationframehost.exe":
+                    app_id = (win.get("app_id") or "").casefold()
+                    return "immersivecontrolpanel" in app_id
+                return False
+
+            preexisting = {w["hwnd"] for w in self.native.windows() if _is_settings_window(w)}
             os.startfile("ms-settings:" + SETTINGS[a["page"]])
-            for _ in range(40):
+            if preexisting and cancel.wait(0.25):
+                raise Cancelled("Cancelled while opening settings.")
+            gui = getattr(self.native, "gui", None)
+            fg = getattr(gui, "GetForegroundWindow", None)
+            for _ in range(50):
                 if cancel.wait(0.1):
                     raise Cancelled("Cancelled while opening settings.")
-                w = next((w for w in self.native.windows() if w["process"] == "systemsettings.exe"), None)
-                if w:
+                w = next((w for w in self.native.windows() if _is_settings_window(w)), None)
+                if w and (w["hwnd"] not in preexisting or fg is None or fg() == w["hwnd"]):
                     self.native.target = w["hwnd"]
                     return Result(
                         True,

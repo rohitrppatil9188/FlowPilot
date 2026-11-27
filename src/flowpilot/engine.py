@@ -465,10 +465,24 @@ class GoalRunner(Engine):
             context, observation, self.progress, cancel))
 
     def _marker(self, observation):
-        # The observation already belongs to a bounded perception owner. A
-        # second provider walk here defeats its apartment and timeout boundary.
-        return repr((observation.foreground, observation.title, observation.controls,
-                     observation.state_controls, observation.landmarks, observation.browser, observation.windows))
+        # Compare stable semantic UI state rather than churning pixel rects or provider IDs,
+        # so ready Electron/Chrome/UIA windows settle in 2 scans instead of burning all 8 waits.
+        controls = [
+            (c.get("name"), c.get("type"), c.get("enabled"), c.get("selected"),
+             c.get("checked"), c.get("expanded"), c.get("value"), c.get("current_page"))
+            for c in observation.controls
+        ]
+        state_controls = [
+            (c.get("name"), c.get("type"), c.get("checked"), c.get("selected"), c.get("value"))
+            for c in observation.state_controls
+        ]
+        landmarks = [(c.get("name"), c.get("role"), c.get("heading_level")) for c in observation.landmarks]
+        windows = [
+            (w.get("hwnd"), w.get("pid"), w.get("class_name"), w.get("title"), w.get("folder_path"))
+            for w in observation.windows
+        ]
+        return repr((observation.foreground, observation.title, windows, controls, state_controls,
+                     landmarks, observation.browser))
 
     def observe_ready_goal(self, context, history, cancel):
         """Wait only on observed loading state; never repeat launch or UI input."""

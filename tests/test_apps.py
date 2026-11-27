@@ -377,7 +377,7 @@ def test_executable_launch_uses_only_bound_absolute_arguments(tmp_path, monkeypa
     dispatched = []
     monkeypatch.setattr(module.subprocess, "Popen", lambda args, **kw: dispatched.append((args, kw)))
     assert catalog.launch(selected) == selected
-    assert dispatched == [([selected.target], {"shell": False})]
+    assert dispatched == [([selected.target], {"shell": False, "stdout": module.subprocess.DEVNULL, "stderr": module.subprocess.DEVNULL})]
     with pytest.raises(AutomationError):
         catalog.launch(replace(selected, target="notepad & calc"))
     assert len(dispatched) == 1

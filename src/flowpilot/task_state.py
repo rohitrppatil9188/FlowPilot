@@ -16,7 +16,7 @@ REQUIREMENT_KINDS = frozenset((
     "unresolved", "visit", "select", "activate", "invoke", "open_app", "open_path",
     "focus_window", "maximize_window", "minimize_window", "restore_window", "close_window",
     "quit_app", "folder_exists", "new_file", "saved_file", "field_value", "wait", "control_property",
-    "screenshot", "volume", "mute", "settings", "clear_text",
+    "screenshot", "volume", "mute", "settings", "clear_text", "setting_value",
 ))
 
 
@@ -183,10 +183,17 @@ def classify(requirement):
     if unmuted:
         requirement.kind, requirement.expected, requirement.persistent = "mute", "false", False
         return
-    vol_abs = re.fullmatch(r"(?:set\s+)?(?:the\s+)?volume(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?", text, re.I)
-    if vol_abs and int(vol_abs.group(1)) <= 100:
-        requirement.kind, requirement.expected, requirement.persistent = "volume", str(int(vol_abs.group(1))), False
-        return
+    vol_abs = re.fullmatch(
+        r"(?:set|change)\s+(?:the\s+)?(?:speaker\s+|audio\s+|sound\s+)?volume(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?|"
+        r"(?:the\s+)?volume(?:\s+to)?\s+(\d{1,3})(?:\s*%| percent)?",
+        text,
+        re.I,
+    )
+    if vol_abs:
+        vol_num = int(vol_abs.group(1) or vol_abs.group(2))
+        if vol_num <= 100:
+            requirement.kind, requirement.expected, requirement.persistent = "volume", str(vol_num), False
+            return
     vol_rel = re.fullmatch(
         r"(?:volume\s+(?:up|down)|(?:turn\s+(?:up|down)|increase|decrease|raise|lower)\s+(?:the\s+)?volume|"
         r"(?:make\s+(?:it\s+|the\s+volume\s+)?)?(?:louder|quieter))(?:\s+by\s+(\d{1,3})(?:\s*%| percent)?)?",
@@ -251,6 +258,27 @@ def classify(requirement):
     if wait:
         requirement.kind, requirement.expected, requirement.persistent = "wait", float(wait.group(1)), False
         return
+    setting_change = re.fullmatch(
+        r"(?:change|set|switch)\s+(?:the\s+)?(.+?)(?:\s+from\s+.+?)?\s+to\s+(.+)",
+        text,
+        re.I,
+    )
+    if setting_change:
+        setting_label = setting_change.group(1).strip()
+        target_value = setting_change.group(2).strip('"“” ').strip()
+        low_label = setting_label.casefold()
+        non_settings = ("window", "tab", "app", "application", "folder", "directory", "path", "drive", "volume")
+        if (
+            setting_label
+            and target_value
+            and low_label not in non_settings
+            and not any(low_label.endswith(" " + word) for word in non_settings)
+        ):
+            requirement.kind = "setting_value"
+            requirement.expected = target_value
+            requirement.binding["requested_label"] = setting_label
+            requirement.persistent = False
+            return
     surface = re.fullmatch(r"(?:open|show)\s+(?:the\s+)?(.+\b(?:picker|dialog|menu|tab|panel|view|page))", text, re.I)
     if surface:
         requirement.kind, requirement.expected = "visit", surface.group(1)
@@ -473,7 +501,7 @@ class TaskProgress:
             current = {"id": immediate.id, "kind": immediate.kind}
             if immediate.kind in ("visit", "select", "invoke", "activate", "open_app", "focus_window",
                                   "maximize_window", "minimize_window", "restore_window", "close_window",
-                                  "quit_app") and isinstance(immediate.expected, str):
+                                  "quit_app", "setting_value") and isinstance(immediate.expected, str):
                 current["desired_target"] = _redact(immediate.expected, context)
             if immediate.binding.get("source_context"):
                 current["source_context"] = _redact(immediate.binding["source_context"], context)
@@ -537,6 +565,17 @@ class TaskProgress:
                     path = Path(item.expected)
                     verified = self._output_matches(item) or bool(item.binding.get("saved_sha256") and path.is_file()
                                     and hashlib.sha256(path.read_bytes()).hexdigest() == item.binding["saved_sha256"])
+                elif item.kind == "setting_value":
+                    # Verified once the matching option was selected/invoked OR a persistent non-menu control reflects it.
+                    if item.verified:
+                        verified = True
+                    elif item.binding.get("selected_value") is True:
+                        persistent_types = ("Button", "ComboBox", "TabItem", "Text", "ToggleButton", "RadioButton")
+                        shown = any(
+                            c.get("type") in persistent_types and target_matches(item.expected, c.get("name"))
+                            for c in (*observation.controls, *observation.state_controls)
+                        )
+                        verified = shown or item.binding.get("effect_verified") is True
                 elif item.kind in ("invoke", "activate", "wait", "screenshot", "volume", "mute", "settings", "clear_text"):
                     verified = item.verified
                 elif reader is not None and (item.binding or item.kind == "open_app"):
@@ -630,6 +669,17 @@ class TaskProgress:
             elif item.kind == "select":
                 verified = (target_matches(item.expected, name) and receipt.operation == "select"
                             and receipt.effect_verified is True)
+            elif item.kind == "setting_value":
+                if (
+                    target_matches(item.expected, name)
+                    and action.kind in ("select", "invoke", "activate", "click", "set_toggle")
+                    and receipt.operation in ("select", "invoke", "activate", "set_toggle", "")
+                ):
+                    item.binding["selected_value"] = True
+                    item.binding["effect_verified"] = bool(receipt.effect_verified is True)
+                    # Only certify immediately on effect-verified receipts (e.g. Select/Toggle);
+                    # fire-and-forget invoke/click waits for observe() to confirm a persistent control reflects it.
+                    verified = receipt.effect_verified is True
             elif item.kind == "field_value":
                 verified = (receipt.effect_verified is True and receipt.evidence.get("value_sha256") == item.expected
                             and (not item.binding.get("requested_label")

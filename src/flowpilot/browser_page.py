@@ -77,9 +77,35 @@ class BrowserPage(BrowserTools):
     def scan(self, step, cancel):
         self._cancel(cancel)
         self.release_snapshot()
-        self.begin_candidates() if self.page.url != "about:blank" else None
+        if self.page is None or self.page.is_closed():
+            raise AutomationError("Browser page is closed; open or navigate to a page first.")
         self._snapshot_id, self._scan_page, self._scan_url = uuid.uuid4().hex, self.page, self.page.url
         controls, headings, actions, self._tab_refs = [], [], [], {}
+        # Fast path: navigation/tab/scroll/submit steps never need a 15,000-node DOM snapshot walk.
+        if step.kind in ("new_tab", "back", "forward", "scroll"):
+            actions = [Action("b0", "browser_" + step.kind, {"_snapshot": self._snapshot_id,
+                "_direction": step.value, "label": step.kind}, "Browser " + step.kind + " " + step.value)]
+            return {"url": "about:blank" if self.page.url == "about:blank" else self._public_url(self.page.url),
+                    "title": self.page.title(), "headings": [], "controls": [], "actions": actions}
+        if step.kind == "submit":
+            if self._last_field is not None and self._last_page is self.page and self._last_url == self.page.url:
+                actions = [Action("b0", "browser_submit", {"_snapshot": self._snapshot_id, "label": self._last_label},
+                    "Submit the previously filled " + self._last_label + " field with Enter")]
+            return {"url": "about:blank" if self.page.url == "about:blank" else self._public_url(self.page.url),
+                    "title": self.page.title(), "headings": [], "controls": [], "actions": actions}
+        if step.kind == "switch_tab":
+            for index, page in enumerate(self.context.pages):
+                if page.is_closed() or page.url == "about:blank":
+                    continue
+                validate_url(page.url)
+                self._tab_refs[index] = (page, page.url)
+                title = page.title()
+                actions.append(Action("", "browser_switch_tab", {"_snapshot": self._snapshot_id, "_tab": index,
+                    "label": title, "url": self._public_url(page.url)}, "Switch to tab " + title))
+            actions = [Action("b" + str(i), a.kind, a.args, a.description) for i, a in enumerate(actions[:48])]
+            return {"url": "about:blank" if self.page.url == "about:blank" else self._public_url(self.page.url),
+                    "title": self.page.title(), "headings": [], "controls": [], "actions": actions}
+        self.begin_candidates() if self.page.url != "about:blank" else None
         for frame in self.page.frames[:12]:
             self._cancel(cancel)
             if frame.url != "about:blank":
@@ -112,24 +138,6 @@ class BrowserPage(BrowserTools):
                     actions.append(Action("", "browser_check", {**args, "_checked": step.kind == "check"}, step.kind.capitalize() + " " + c["name"]))
             elif step.kind in ("click", "visit") and c["role"] != "textbox":
                 actions.append(Action("", "browser_click", args, "Use " + c["role"] + " " + c["name"]))
-        if step.kind in ("new_tab", "back", "forward", "scroll"):
-            actions = [Action("", "browser_" + step.kind, {"_snapshot": self._snapshot_id,
-                "_direction": step.value, "label": step.kind}, "Browser " + step.kind + " " + step.value)]
-        elif step.kind == "submit":
-            actions = []
-            if self._last_field is not None and self._last_page is self.page and self._last_url == self.page.url:
-                actions = [Action("", "browser_submit", {"_snapshot": self._snapshot_id, "label": self._last_label},
-                    "Submit the previously filled " + self._last_label + " field with Enter")]
-        elif step.kind == "switch_tab":
-            actions = []
-            for index, page in enumerate(self.context.pages):
-                if page.is_closed() or page.url == "about:blank":
-                    continue
-                validate_url(page.url)
-                self._tab_refs[index] = (page, page.url)
-                title = page.title()
-                actions.append(Action("", "browser_switch_tab", {"_snapshot": self._snapshot_id, "_tab": index,
-                    "label": title, "url": self._public_url(page.url)}, "Switch to tab " + title))
         actions = [Action("b" + str(i), a.kind, a.args, a.description) for i, a in enumerate(actions[:48])]
         return {"url": "about:blank" if self.page.url == "about:blank" else self._public_url(self.page.url),
                 "title": self.page.title(), "headings": headings[:30],
@@ -218,13 +226,92 @@ class BrowserPage(BrowserTools):
             result = self._page_result(page, "Browser history destination verified", response.status if response else None)
             return Result(result.verified and page.url != previous, result.detail)
         if kind == "browser_scroll":
-            before = page.evaluate("() => window.scrollY")
-            page.mouse.wheel(0, -650 if args["_direction"] == "up" else 650)
-            for _ in range(12):
+            delta = -650 if args["_direction"] == "up" else 650
+            state_js = """() => {
+                const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+                const docEl = document.scrollingElement || document.documentElement;
+                let best = null, bestArea = 0;
+                const check = el => {
+                    if (!el || el === document.documentElement || el === document.body) return;
+                    const style = getComputedStyle(el);
+                    if (!/(auto|scroll|overlay)/.test(style.overflowY)) return;
+                    if (el.scrollHeight <= el.clientHeight + 4) return;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 120 || r.height < 120) return;
+                    const area = r.width * r.height;
+                    if (area > bestArea) { bestArea = area; best = el; }
+                };
+                const hit = document.elementFromPoint(vw / 2, vh / 2);
+                for (let cur = hit; cur; cur = cur.parentElement) check(cur);
+                if (!best) {
+                    let count = 0;
+                    for (const el of document.querySelectorAll('main, [role="main"], div, section')) {
+                        if (++count > 400) break;
+                        check(el);
+                    }
+                }
+                const useDoc = docEl && docEl.scrollHeight > docEl.clientHeight + 4 && (!best || bestArea < vw * vh * 0.25);
+                const target = useDoc ? docEl : (best || docEl);
+                const rect = !useDoc && best ? best.getBoundingClientRect() : null;
+                const cx = rect ? Math.max(1, Math.min(vw - 1, rect.left + rect.width / 2)) : vw / 2;
+                const cy = rect ? Math.max(1, Math.min(vh - 1, rect.top + rect.height / 2)) : vh / 2;
+                return {winY: window.scrollY, targetTop: target ? target.scrollTop : 0, cx, cy, isDoc: useDoc};
+            }"""
+            before = page.evaluate(state_js)
+            try:
+                page.mouse.move(before["cx"], before["cy"])
+            except Exception:
+                pass
+            page.mouse.wheel(0, delta)
+            for _ in range(10):
                 self._cancel(cancel)
-                if page.evaluate("() => window.scrollY") != before:
+                now = page.evaluate(state_js)
+                if now["winY"] != before["winY"] or now["targetTop"] != before["targetTop"]:
                     return Result(True, "Browser scroll position verified")
                 page.wait_for_timeout(25)
+            # Fallback for SPA containers that intercept wheel events: scroll the resolved container directly.
+            moved = page.evaluate(
+                """(delta) => {
+                    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+                    const docEl = document.scrollingElement || document.documentElement;
+                    const beforeWin = window.scrollY;
+                    let best = null, bestArea = 0;
+                    const check = cur => {
+                        if (!cur || cur === document.documentElement || cur === document.body) return;
+                        const style = getComputedStyle(cur);
+                        if (!/(auto|scroll|overlay)/.test(style.overflowY)) return;
+                        if (cur.scrollHeight <= cur.clientHeight + 4) return;
+                        const r = cur.getBoundingClientRect();
+                        if (r.width >= 120 && r.height >= 120 && r.width * r.height > bestArea) {
+                            bestArea = r.width * r.height;
+                            best = cur;
+                        }
+                    };
+                    const hit = document.elementFromPoint(vw / 2, vh / 2);
+                    for (let cur = hit; cur; cur = cur.parentElement) check(cur);
+                    if (!best) {
+                        let count = 0;
+                        for (const el of document.querySelectorAll('main, [role="main"], div, section')) {
+                            if (++count > 400) break;
+                            check(el);
+                        }
+                    }
+                    if (best) {
+                        const prev = best.scrollTop;
+                        best.scrollBy(0, delta);
+                        if (best.scrollTop !== prev) return true;
+                    }
+                    if (docEl) {
+                        const prev = docEl.scrollTop;
+                        window.scrollBy(0, delta);
+                        if (window.scrollY !== beforeWin || docEl.scrollTop !== prev) return true;
+                    }
+                    return false;
+                }""",
+                delta,
+            )
+            if moved:
+                return Result(True, "Browser scroll position verified")
             return Result(False, "No browser scroll movement was verified")
         element, binding = self._selected(action)
         self._cancel(cancel)

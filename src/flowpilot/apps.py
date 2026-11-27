@@ -589,7 +589,7 @@ class AppCatalog:
             args = [current.target, *current.arguments]
         try:
             if args is not None:
-                subprocess.Popen(args, shell=False)
+                subprocess.Popen(args, shell=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif current.kind == "shortcut":
                 os.startfile(current.target)
             else:

@@ -1,11 +1,13 @@
 """Discover typed exact argument values; never parse app task sequences."""
 
 import itertools
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from .capabilities import ARGUMENT_SCHEMAS
-from .models import Intent
+from .models import AutomationError, Intent
 
 _CHORD = re.compile(r"\b(?:ctrl|control|alt|shift)(?:\s*\+\s*(?:[a-z0-9]+)){1,4}\b", re.I)
 
@@ -25,6 +27,65 @@ def chords(text):
             and not keys[-1].startswith("win") and keys[-1] not in ("delete", "ctrl", "alt", "shift")
             and not (keys == ["ctrl", "esc"])):
             yield Value(keys, match.start(), match.end())
+
+
+_FOLDER_STOPWORDS = frozenset({
+    "a", "an", "the", "in", "on", "to", "for", "of", "and", "or", "with", "from",
+    "open", "go", "show", "folder", "file", "drive", "window", "app", "tab", "it", "this", "that",
+})
+
+
+def _current_shell_folder_children(observation, public_text, source_range=None):
+    """Discover real child folders of the currently open Explorer window matching the active goal span."""
+    from .navigation import resolve_folder
+
+    if not observation.foreground:
+        return []
+    shell_win = next(
+        (
+            w
+            for w in getattr(observation, "windows", ())
+            if w.get("hwnd") == observation.foreground and w.get("shell_folder") is True and w.get("folder_path")
+        ),
+        None,
+    )
+    if shell_win is None:
+        return []
+    try:
+        current = resolve_folder(shell_win["folder_path"])
+    except AutomationError:
+        return []
+    scoped_text = public_text[source_range[0]:source_range[1]] if source_range is not None else public_text
+    norm_goal = " " + " ".join(re.findall(r"\w+", scoped_text.casefold())) + " "
+    if not norm_goal.strip():
+        return []
+    matches = []
+    try:
+        with os.scandir(current) as entries:
+            for count, entry in enumerate(entries):
+                if count >= 250:
+                    break
+                name = entry.name
+                if not name or name.startswith((".", "$")) or name.casefold() == "system volume information":
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                norm_name = " ".join(re.findall(r"\w+", name.casefold()))
+                if not norm_name or norm_name in _FOLDER_STOPWORDS:
+                    continue
+                exact = f" {norm_name} " in norm_goal
+                tokens = [tok for tok in norm_name.split() if tok not in _FOLDER_STOPWORDS]
+                token_hit = bool(len(tokens) >= 1 and all(f" {tok} " in norm_goal for tok in tokens))
+                if exact or token_hit:
+                    child = Path(entry.path)
+                    matches.append((not exact, -len(norm_name), str(child)))
+    except OSError:
+        return []
+    matches.sort()
+    return [Value(path) for _, _, path in matches[:4]]
 
 
 def argument_intents(context, observation, backend, quoted_spans, excluded_literals=(), *, source_range=None):
@@ -83,7 +144,8 @@ def argument_intents(context, observation, backend, quoted_spans, excluded_liter
     domains["path"] = domains["path"][:4]
     domains["directory_path"] = [value for value in domains["path"]
                                  if not any(start <= value.start < end for start, end in file_spans)]
-    domains["folder"] = domains["directory_path"] + domains["folder"]
+    explorer_children = _current_shell_folder_children(observation, public, source_range=source_range)
+    domains["folder"] = domains["directory_path"] + explorer_children + domains["folder"]
     if observation.foreground and observation.browser.get("mode") != "managed":
         domains["chord"].extend(chords(public))
         for control in observation.controls:
