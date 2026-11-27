@@ -25,7 +25,7 @@ dependencies = [
   "pycaw>=20240210; sys_platform == 'win32'",
   "winrt-Windows.Media.Ocr==3.2.1; sys_platform == 'win32'",
   "winrt-Windows.Graphics.Imaging==3.2.1; sys_platform == 'win32'",
-  "winrt-Windows.Storage.Streams==3.2.1; sys_platform == 'win32'",
+  "winrt-Windows.Storage.Streams==4!10.0.28000.2957; sys_platform == 'win32'",
   "winrt-Windows.Foundation==3.2.1; sys_platform == 'win32'",
   "winrt-Windows.Foundation.Collections==3.2.1; sys_platform == 'win32'",
   "winrt-Windows.Globalization==3.2.1; sys_platform == 'win32'",
