@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -71,13 +72,65 @@ class WindowsBackend:
         return self.uia.call("clean_close_state", self._window_request(hwnd),
                              cancel=self.candidate_cancel).get("state")
 
+    def _resolve_explorer_subfolder(self, name, prior_folder=None):
+        """Resolve a real subfolder inside the active File Explorer directory (or prior_folder)."""
+        cleaned = re.sub(r"\s+folder$", "", str(name or "").strip(), flags=re.I).strip()
+        if not cleaned or any(sep in cleaned for sep in ("/", "\\", ":")):
+            return None
+        base = prior_folder
+        if base is None:
+            nav = getattr(self, "navigation", None)
+            if nav is not None and callable(getattr(nav, "current_folder", None)):
+                try:
+                    base = nav.current_folder()
+                except Exception:
+                    base = None
+        if base is None:
+            return None
+        try:
+            base_path = resolve_folder(str(base), self.boundary.aliases)
+        except Exception:
+            return None
+        target_norm = " ".join(re.findall(r"\w+", cleaned.casefold()))
+        if not target_norm:
+            return None
+        try:
+            with os.scandir(base_path) as entries:
+                for count, entry in enumerate(entries):
+                    if count >= 400:
+                        break
+                    if not entry.name or entry.name.startswith((".", "$")):
+                        continue
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    entry_norm = " ".join(re.findall(r"\w+", entry.name.casefold()))
+                    if entry_norm == target_norm:
+                        return Path(entry.path)
+        except OSError:
+            return None
+        return None
+
     def preflight(self, plan):
         if any(step.kind == "refresh_apps" for step in plan.steps):
             self.apps.refresh()
+        prior_folder = None
         for step in plan.steps:
+            if step.kind == "open_path":
+                try:
+                    prior_folder = resolve_folder(step.args["path"], self.boundary.aliases)
+                except Exception:
+                    prior_folder = None
+                continue
             if step.kind == "open_app" and not self.apps.exact(step.args["app"]):
                 self.apps.refresh()
                 if self.apps.exact(step.args["app"]):
+                    continue
+                subfolder = self._resolve_explorer_subfolder(step.args["app"], prior_folder=prior_folder)
+                if subfolder is not None:
+                    prior_folder = subfolder
                     continue
                 names = self.apps.names()
                 raise AutomationError(
@@ -182,6 +235,11 @@ class WindowsBackend:
                 if raw_target and gui is not None and callable(getattr(gui, "IsWindow", None)) and not gui.IsWindow(raw_target):
                     raw_target = 0
                 all_windows = list(windows_fn()) if callable(windows_fn) else []
+                if all_windows and not any(w.get("shell_folder") is True for w in all_windows):
+                    try:
+                        all_windows = self._merge_sta_shell_windows(all_windows)
+                    except Exception:
+                        pass
                 shell_win = next(
                     (
                         w
@@ -209,7 +267,13 @@ class WindowsBackend:
                     probe = Observation(foreground=shell_win["hwnd"], windows=[shell_win])
                     if _current_shell_folder_children(probe, current.text):
                         observation = self.native.observe(query=context.command) if getattr(self, "_active_browser", None) else self.observe(query=context.command)
-                        observation.windows = [w for w in observation.windows if w.get("hwnd") == shell_win["hwnd"]]
+                        matched = [w for w in observation.windows if w.get("hwnd") == shell_win["hwnd"]]
+                        if matched:
+                            observation.windows = [{**matched[0], "shell_folder": True, "folder_path": shell_win["folder_path"]}]
+                        else:
+                            observation.windows = [dict(shell_win)]
+                        if not observation.foreground:
+                            observation.foreground = shell_win["hwnd"]
                         return observation
                 return Observation(notes=["Requested application has no exact discovered identity; no unrelated app was inspected."])
             if named:
@@ -459,6 +523,19 @@ class WindowsBackend:
             if kind in ("mkdir", "delete", "save_document", "wait_file")
             else (("source", "destination") if kind in ("copy", "move", "rename") else ())
         )
+        if kind in ("copy", "move"):
+            cur_dir = None
+            nav = getattr(self, "navigation", None)
+            if nav is not None and callable(getattr(nav, "current_folder", None)):
+                try:
+                    cur_dir = nav.current_folder()
+                except Exception:
+                    cur_dir = None
+            for k in ("source", "destination"):
+                raw_val = args.get(k, "")
+                head = raw_val.replace("\\", "/").split("/", 1)[0].lower()
+                if raw_val and head not in self.boundary.aliases and not Path(raw_val).is_absolute() and cur_dir is not None:
+                    args[k] = str(Path(cur_dir) / raw_val)
         for key in file_keys:
             if key == "destination" and kind in ("copy", "move"):
                 resolved_dst = self.boundary.resolve(args[key], allow_root=True, operation=kind)
@@ -502,6 +579,17 @@ class WindowsBackend:
             matches = self.apps.exact(args["app"])
             if args.get("_catalog_id"):
                 matches = [app for app in matches if app.id == args["_catalog_id"]]
+            if not matches and not args.get("_catalog_id"):
+                subfolder = self._resolve_explorer_subfolder(args["app"])
+                if subfolder is not None:
+                    return [
+                        make(
+                            "a0",
+                            "open_path",
+                            {"path": str(subfolder)},
+                            f"Open subfolder {subfolder.name!r}: {subfolder}",
+                        )
+                    ]
             return [
                 make(
                     f"a{i}",
@@ -1092,6 +1180,7 @@ class WindowsBackend:
             import win32com.client
 
             pythoncom.CoInitialize()
+            wmi = monitors = methods = method = in_params = refreshed = None
             try:
                 wmi = win32com.client.GetObject(r"winmgmts:root\wmi")
                 monitors = list(wmi.InstancesOf("WmiMonitorBrightness"))
@@ -1103,7 +1192,11 @@ class WindowsBackend:
                     target = max(0, min(100, int(current + a["delta"])))
                 else:
                     target = max(0, min(100, int(a["level"])))
-                methods[0].WmiSetBrightness(1, target)
+                method = methods[0].Methods_("WmiSetBrightness")
+                in_params = method.InParameters.SpawnInstance_()
+                in_params.Timeout = 1
+                in_params.Brightness = target
+                methods[0].ExecMethod_("WmiSetBrightness", in_params)
                 refreshed = list(wmi.InstancesOf("WmiMonitorBrightness"))
                 actual = int(refreshed[0].CurrentBrightness) if refreshed else target
                 verified = abs(actual - target) <= 2
@@ -1115,6 +1208,7 @@ class WindowsBackend:
                     evidence={"level": actual},
                 )
             finally:
+                del in_params, method, methods, monitors, refreshed, wmi
                 pythoncom.CoUninitialize()
         if kind in ("volume", "mute"):
             from pycaw.pycaw import AudioUtilities

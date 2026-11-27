@@ -108,16 +108,18 @@ class TaskPathGrant:
     _issuer: object = field(repr=False, compare=False)
 
     @classmethod
-    def _issue(cls, path, *, task_id):
+    def _issue(cls, path, *, task_id, operation="mkdir"):
         if not isinstance(task_id, str) or not task_id.strip():
             raise PathBoundaryError("task_grant_mismatch", "An exact folder grant requires a task ID.")
+        if operation not in ("mkdir", "copy", "move"):
+            raise PathBoundaryError("task_grant_mismatch", "Unsupported task path grant operation.")
         ancestry = tuple(
             (parent, _plain_directory_identity(parent)) for parent in reversed(path.parents)
         )
         _check_target(path)
         grant = object.__new__(cls)
         for name, value in (
-            ("task_id", task_id), ("path", path), ("operation", "mkdir"),
+            ("task_id", task_id), ("path", path), ("operation", operation),
             ("_ancestry", ancestry), ("_issuer", _ISSUER),
         ):
             object.__setattr__(grant, name, value)
@@ -128,7 +130,7 @@ class TaskPathGrant:
             if _plain_directory_identity(parent, changed=True) != identity:
                 raise PathBoundaryError(
                     "task_scope_changed", "A parent directory changed after the exact folder grant was issued.",
-                    path=self.path, operation="mkdir",
+                    path=self.path, operation=self.operation,
                 )
         _check_target(self.path, changed=True)
 

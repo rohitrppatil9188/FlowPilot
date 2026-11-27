@@ -66,27 +66,31 @@ class PathBoundary:
                     path=path, operation=operation,
                 )
 
+    def authorize_path(self, value, *, task_id, operation):
+        """Issue a single-step pinned grant for a user-authored mkdir, copy, or move path."""
+        path = self._candidate_path(value, operation=operation, exact=True)
+        lexical = lexical_path(path)
+        resolved = path.resolve()
+        if lexical.parent == lexical:
+            raise PathBoundaryError(
+                "root_forbidden", "A drive or filesystem root cannot receive a path grant.",
+                path=lexical, operation=operation,
+            )
+        self._check_windows_path(resolved, operation=operation, extra_protected=True)
+        if resolved != lexical:
+            raise PathBoundaryError(
+                "unsafe_path", "Symlink or junction paths cannot receive an exact path grant.",
+                path=path, operation=operation,
+            )
+        return TaskPathGrant._issue(lexical, task_id=task_id, operation=operation)
+
     def authorize_mkdir(self, value, *, task_id):
         """Issue a grant only after trusted local user/session authorization.
 
         Calling this is a privileged decision. Never call it on paths merely
         proposed by a planner, MCP response, webpage, or an approval-mode flag.
         """
-        path = self._candidate_path(value, operation="mkdir", exact=True)
-        lexical = lexical_path(path)
-        resolved = path.resolve()
-        if lexical.parent == lexical:
-            raise PathBoundaryError(
-                "root_forbidden", "A drive or filesystem root cannot receive a folder grant.",
-                path=lexical, operation="mkdir",
-            )
-        self._check_windows_path(resolved, operation="mkdir", extra_protected=True)
-        if resolved != lexical:
-            raise PathBoundaryError(
-                "unsafe_path", "Symlink or junction paths cannot receive an exact folder grant.",
-                path=path, operation="mkdir",
-            )
-        return TaskPathGrant._issue(lexical, task_id=task_id)
+        return self.authorize_path(value, task_id=task_id, operation="mkdir")
 
     def with_grants(self, *, task_id, grants):
         """Return a separate per-task boundary without modifying base roots."""
@@ -100,12 +104,12 @@ class PathBoundary:
         return scoped
 
     def resolve(self, value, allow_root=False, *, operation=None):
-        path = self._candidate_path(value, operation=operation, exact=operation == "mkdir")
+        path = self._candidate_path(value, operation=operation, exact=operation in ("mkdir", "copy", "move"))
         lexical = lexical_path(path)
         # Check the lexical grant first, before resolution can hide a replaced junction.
-        if operation == "mkdir":
+        if operation in ("mkdir", "copy", "move"):
             for grant in self._grants:
-                if grant.path == lexical:
+                if grant.operation == operation and grant.path == lexical:
                     grant.revalidate()
                     self._check_windows_path(lexical, operation=operation, extra_protected=True)
                     if path.resolve() != grant.path:
@@ -153,12 +157,12 @@ class FileTools:
             f.write(text)
 
     def copy(self, source, destination):
-        src = self.boundary.resolve(source)
-        dst = self.boundary.resolve(destination, allow_root=True)
+        src = self.boundary.resolve(source, operation="copy")
+        dst = self.boundary.resolve(destination, allow_root=True, operation="copy")
         if dst.is_dir():
-            dst = self.boundary.resolve(dst / src.name)
+            dst = self.boundary.resolve(dst / src.name, operation="copy")
         else:
-            dst = self.boundary.resolve(destination)
+            dst = self.boundary.resolve(destination, operation="copy")
         if src.is_dir():
             if dst.exists():
                 raise FileExistsError(dst)
@@ -174,7 +178,12 @@ class FileTools:
         return dst
 
     def move(self, source, destination):
-        src, dst = self.boundary.resolve(source), self.boundary.resolve(destination)
+        src = self.boundary.resolve(source, operation="move")
+        dst = self.boundary.resolve(destination, allow_root=True, operation="move")
+        if dst.is_dir():
+            dst = self.boundary.resolve(dst / src.name, operation="move")
+        else:
+            dst = self.boundary.resolve(destination, operation="move")
         if dst.exists():
             raise FileExistsError(dst)
         if dst.is_relative_to(src):

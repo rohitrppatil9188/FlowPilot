@@ -14,7 +14,7 @@ from .models import AutomationError, Intent, Plan
 DIRECT_KINDS = frozenset({"open_app", "open_path", "open_location", "open_media", "find_local",
                           "quit_app", "close_window", "focus_window",
                           "minimize_window", "maximize_window", "restore_window",
-                          "volume", "brightness", "mute", "settings", "mkdir", "screenshot", "wait",
+                          "volume", "brightness", "mute", "settings", "mkdir", "copy", "move", "screenshot", "wait",
                           "clear_text", "type_text", "keys", "save_document",
                           "list_apps", "list_windows", "list_controls", "refresh_apps",
                           "browser_mode", "browse", "web_search", "scroll",

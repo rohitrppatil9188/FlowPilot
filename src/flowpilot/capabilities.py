@@ -19,12 +19,14 @@ def _group(names, perception, verification):
 
 CAPABILITIES = MappingProxyType({
     **_group("invoke select activate set_value set_toggle expand collapse scroll_container", "uia_patterns", "typed pattern readback; accepted invocation is not goal proof"),
-    **_group("open_app list_apps refresh_apps", "catalog", "registered app identity and current windows"),
+    **_group("list_apps refresh_apps", "catalog", "registered app identity and current windows"),
+    "open_app": Capability(("open_app", "open_path"), "catalog", "registered app identity or active Explorer subfolder"),
     **_group("focus_window minimize_window maximize_window restore_window close_window quit_app list_windows", "win32", "window placement, foreground, disappearance or process exit"),
     **_group("click type_text clear_text keys scroll mouse_move mouse_click save_document list_controls", "uia", "bound control effect or local field/selection readback"),
     **_group("browse web_search browser_click browser_fill", "browser", "bound page/tab URL or exact element state"),
     **_group("mkdir copy move rename delete wait_file open_path open_location open_media", "filesystem", "local path identity, content or Shell/viewer state"),
     **_group("volume mute", "audio", "Core Audio value readback"),
+    **_group("brightness", "display", "WMI brightness readback"),
     **_group("settings screenshot wait send_message", "native", "bounded adapter-specific receipt"),
     "fill_field": Capability(("type_text", "browser_fill"), "uia", "exact bound field value"),
     "find_local": Capability(("open_path", "open_media"), "filesystem", "bounded discovered identity"),

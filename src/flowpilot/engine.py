@@ -130,54 +130,105 @@ class Engine:
 
     @contextmanager
     def _mkdir_scope(self, step):
-        """Issue a single-step pinned TaskPathGrant for a user-authored mkdir outside default roots.
+        """Issue single-step pinned TaskPathGrants for user-authored mkdir/copy/move outside default roots.
 
         Protected directories (Windows, Program Files, ProgramData, Recycle Bin),
         drive roots, symlinks/junctions, reserved names, and nonexistent parents
-        all remain strictly blocked by PathBoundary.authorize_mkdir.
+        all remain strictly blocked by PathBoundary.authorize_path.
         """
-        if step.kind != "mkdir":
+        if step.kind not in ("mkdir", "copy", "move"):
             yield
             return
         boundary = getattr(self.backend, "boundary", None)
-        raw_path = step.args.get("path")
-        if boundary is None or not isinstance(raw_path, str) or not hasattr(boundary, "authorize_mkdir"):
+        authorize = getattr(boundary, "authorize_path", None) or getattr(boundary, "authorize_mkdir", None)
+        if boundary is None or authorize is None:
             yield
             return
         from .path_capabilities import PathBoundaryError
 
-        try:
-            boundary.resolve(raw_path, operation="mkdir")
+        raw_paths = []
+        if step.kind == "mkdir":
+            raw_path = step.args.get("path")
+            if not isinstance(raw_path, str):
+                yield
+                return
+            raw_paths.append(raw_path)
+        else:
+            src_raw = step.args.get("source")
+            dst_raw = step.args.get("destination")
+            if not isinstance(src_raw, str) or not isinstance(dst_raw, str):
+                yield
+                return
+            nav = getattr(self.backend, "navigation", None)
+            aliases = getattr(boundary, "aliases", {})
+            cur_dir = None
+            if nav is not None and callable(getattr(nav, "current_folder", None)):
+                try:
+                    cur_dir = nav.current_folder()
+                except Exception:
+                    cur_dir = None
+
+            def _expand(val):
+                head = val.replace("\\", "/").split("/", 1)[0].lower()
+                if head in aliases or Path(val).is_absolute():
+                    return val
+                if cur_dir is not None:
+                    return str(Path(cur_dir) / val)
+                return val
+
+            src_exp = _expand(src_raw)
+            dst_exp = _expand(dst_raw)
+            raw_paths.append(src_exp)
+            # If destination is an existing directory, grant both the directory (for allow_root check)
+            # and the concrete target child (dst / src.name).
+            dst_candidate = Path(dst_exp)
+            if dst_candidate.is_absolute() and dst_candidate.is_dir():
+                raw_paths.append(str(dst_candidate))
+                raw_paths.append(str(dst_candidate / Path(src_exp).name))
+            else:
+                raw_paths.append(dst_exp)
+
+        needed = []
+        for raw_path in raw_paths:
+            try:
+                boundary.resolve(raw_path, allow_root=(step.kind in ("copy", "move") and Path(raw_path).is_dir()), operation=step.kind)
+                continue
+            except PathBoundaryError as exc:
+                if exc.code != "outside_roots":
+                    raise
+            if not Path(raw_path).is_absolute():
+                raise PathBoundaryError(
+                    "outside_roots",
+                    "Path is outside configured file roots.",
+                    path=raw_path,
+                    operation=step.kind,
+                )
+            if os.name == "nt":
+                anchor = Path(raw_path).anchor
+                if anchor:
+                    from .navigation import local_drives
+
+                    drives = local_drives()
+                    normalized_anchor = anchor.rstrip("\\/").upper() + "\\"
+                    if drives and normalized_anchor not in {d.upper() for d in drives}:
+                        drive_label = normalized_anchor.rstrip("\\")
+                        available = ", ".join(drives)
+                        raise AutomationError(
+                            f"Drive {drive_label} is not available on this PC. Available drives: {available}."
+                        )
+            needed.append(raw_path)
+
+        if not needed:
             yield
             return
-        except PathBoundaryError as exc:
-            if exc.code != "outside_roots":
-                raise
-        # Only explicit absolute drive/filesystem paths receive a single-step task grant;
-        # sandboxed deployments that restrict known-folder aliases stay strictly enforced.
-        if not Path(raw_path).is_absolute():
-            raise PathBoundaryError(
-                "outside_roots",
-                "Path is outside configured file roots.",
-                path=raw_path,
-                operation="mkdir",
-            )
-        if os.name == "nt":
-            anchor = Path(raw_path).anchor
-            if anchor:
-                from .navigation import local_drives
-
-                drives = local_drives()
-                normalized_anchor = anchor.rstrip("\\/").upper() + "\\"
-                if drives and normalized_anchor not in {d.upper() for d in drives}:
-                    drive_label = normalized_anchor.rstrip("\\")
-                    available = ", ".join(drives)
-                    raise AutomationError(
-                        f"Drive {drive_label} is not available on this PC. Available drives: {available}."
-                    )
         grant_id = self.task_id or str(uuid.uuid4())
-        grant = boundary.authorize_mkdir(raw_path, task_id=grant_id)
-        scoped = boundary.with_grants(task_id=grant_id, grants=(grant,))
+        grants = []
+        for raw_path in needed:
+            if hasattr(boundary, "authorize_path"):
+                grants.append(boundary.authorize_path(raw_path, task_id=grant_id, operation=step.kind))
+            else:
+                grants.append(boundary.authorize_mkdir(raw_path, task_id=grant_id))
+        scoped = boundary.with_grants(task_id=grant_id, grants=tuple(grants))
         files = getattr(self.backend, "files", None)
         self.backend.boundary = scoped
         if files is not None:
