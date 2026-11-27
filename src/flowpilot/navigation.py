@@ -114,12 +114,40 @@ class FolderNavigation:
         return path
 
     def current_folder(self):
+        windows = []
         for window in self.shell_factory().Windows():
             try:
-                if int(window.HWND) == self.native.target:
-                    return resolve_folder(str(window.Document.Folder.Self.Path))
+                hwnd = int(window.HWND)
+                path = resolve_folder(str(window.Document.Folder.Self.Path))
+                windows.append((hwnd, path))
             except Exception:
                 continue
+        if not windows:
+            raise AutomationError("Open a local folder before asking for a file in that folder.")
+        for hwnd, path in windows:
+            if hwnd == self.native.target:
+                return path
+        gui = getattr(self.native, "gui", None)
+        fg = gui.GetForegroundWindow() if gui is not None and callable(getattr(gui, "GetForegroundWindow", None)) else 0
+        if fg:
+            for hwnd, path in windows:
+                if hwnd == fg:
+                    return path
+        # Fallback when FlowPilot's own palette was just focused: pick the topmost visible Explorer window.
+        if gui is not None and callable(getattr(gui, "GetWindow", None)):
+            by_hwnd = dict(windows)
+            cur = fg
+            seen = set()
+            while cur and cur not in seen:
+                seen.add(cur)
+                if cur in by_hwnd:
+                    return by_hwnd[cur]
+                try:
+                    cur = gui.GetWindow(cur, 2)  # GW_HWNDNEXT
+                except Exception:
+                    break
+        if len(windows) == 1:
+            return windows[0][1]
         raise AutomationError("Open a local folder before asking for a file in that folder.")
 
     def open(self, path, cancel, virtual=False):

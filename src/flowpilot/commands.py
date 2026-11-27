@@ -161,15 +161,35 @@ def prepare_command(text):
     return context
 
 
-def _direct_plan(command, catalog, *, payloads=()):
+def _direct_plan(command, catalog, *, payloads=(), subfolder_resolver=None):
     """Parse an exact locally verifiable command, or return None for the planner."""
     steps = _parsed_steps(command)
-    if not steps or not all(_directable(step, catalog, payloads=payloads) for step in steps):
+    if not steps:
         return None
-    return Plan(command, tuple(steps))
+    resolved_steps = []
+    prior_folder = None
+    for step in steps:
+        if step.kind == "open_path":
+            prior_folder = step.args.get("path")
+            resolved_steps.append(step)
+            continue
+        if (
+            step.kind == "open_app"
+            and subfolder_resolver is not None
+            and len(catalog.exact(step.args.get("app") or "")) != 1
+        ):
+            child = subfolder_resolver(step.args.get("app") or "", prior_folder=prior_folder)
+            if child is not None:
+                prior_folder = str(child)
+                resolved_steps.append(Intent("open_path", {"path": str(child)}))
+                continue
+        if not _directable(step, catalog, payloads=payloads):
+            return None
+        resolved_steps.append(step)
+    return Plan(command, tuple(resolved_steps))
 
 
-def resolve_command(context, catalog):
+def resolve_command(context, catalog, *, subfolder_resolver=None):
     """A bare discovered app name needs no task plan or model decision."""
     if not isinstance(context, GoalContext):
         return context
@@ -187,5 +207,5 @@ def resolve_command(context, catalog):
         if len(matches) == 1:
             selected = matches[0]
             return Plan(context.command, (Intent("open_app", {"app": selected.name, "_catalog_id": selected.id}),))
-    plan = _direct_plan(query, catalog, payloads=context.payloads)
+    plan = _direct_plan(query, catalog, payloads=context.payloads, subfolder_resolver=subfolder_resolver)
     return plan if plan is not None else context

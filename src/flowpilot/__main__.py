@@ -167,7 +167,11 @@ def main():
             ):
                 browser_runner.run(args.command, threading.Event())
                 return
-            command = resolve_command(prepare_command(args.command), backend.apps)
+            command = resolve_command(
+                prepare_command(args.command),
+                backend.apps,
+                subfolder_resolver=getattr(backend, "_resolve_explorer_subfolder", None),
+            )
             if not isinstance(command, Plan) and config.planner_provider in ("codex", "antigravity"):
                 from .native_planner import native_dispatcher
                 from .planner_runtime import PlannerRuntime

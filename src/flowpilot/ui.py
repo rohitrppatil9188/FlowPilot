@@ -731,7 +731,11 @@ class Palette:
                                               native_preferred=getattr(backend, "browser_mode", "auto") == "native"):
                         browser_runner.run(plan.command, self.cancel)
                         continue
-                    plan = resolve_command(plan, backend.apps)
+                    plan = resolve_command(
+                        plan,
+                        backend.apps,
+                        subfolder_resolver=getattr(backend, "_resolve_explorer_subfolder", None),
+                    )
                     if isinstance(plan, Plan):
                         Engine(backend, selector, self.confirm, emit,
                                require_approval=self.config.require_approval).run(plan, self.cancel)
