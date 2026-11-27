@@ -9,6 +9,47 @@ from .apps import folder_handler_executable
 from .models import AutomationError, Cancelled, Result
 
 
+def _logical_drive_mask():
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetLogicalDrives.restype = wintypes.DWORD
+        return int(kernel.GetLogicalDrives())
+    except Exception:
+        return 0
+
+
+def local_drives():
+    """Return ready local fixed/removable drive roots on Windows via GetLogicalDrives."""
+    if os.name != "nt":
+        return ()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        mask = _logical_drive_mask()
+        if not mask:
+            return ()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+        kernel.GetDriveTypeW.restype = wintypes.UINT
+        drives = []
+        for index in range(26):
+            if mask & (1 << index):
+                root = f"{chr(ord('A') + index)}:\\"
+                kind = int(kernel.GetDriveTypeW(root))
+                # 3 = DRIVE_FIXED; 2 = DRIVE_REMOVABLE (only when media is actually mounted).
+                if kind == 3 or (kind == 2 and os.path.exists(root)):
+                    drives.append(root)
+        return tuple(drives)
+    except Exception:
+        return ()
+
+
 def resolve_folder(value, aliases=None):
     text = str(value).strip()
     if not text or any(ord(char) < 32 for char in text) or text.startswith(("\\\\", "//")):
@@ -18,9 +59,11 @@ def resolve_folder(value, aliases=None):
     path = base / parts[1] if base and len(parts) == 2 else base if base else Path(text).expanduser()
     if not path.is_absolute():
         raise AutomationError("Use a known folder name or an absolute local folder path.")
+    drive = ""
     if os.name == "nt":
         windows = PureWindowsPath(path)
-        if not re.fullmatch(r"[A-Za-z]:", windows.drive) or any(":" in part for part in windows.parts[1:]):
+        drive = windows.drive
+        if not re.fullmatch(r"[A-Za-z]:", drive) or any(":" in part for part in windows.parts[1:]):
             raise AutomationError("Network paths and alternate data streams cannot be navigated.")
     try:
         resolved = path.resolve(strict=True)
@@ -32,6 +75,16 @@ def resolve_folder(value, aliases=None):
             raise AutomationError("The folder resolves to a network or device path.")
         return resolved
     except OSError as exc:
+        if os.name == "nt" and drive and len(drive) == 2 and drive[0].isalpha():
+            mask = _logical_drive_mask()
+            bit = 1 << (ord(drive[0].upper()) - ord("A"))
+            if mask and not (mask & bit):
+                drives = local_drives()
+                available = ", ".join(d.rstrip("\\") for d in drives)
+                suffix = f" (available drives: {available})" if available else ""
+                raise AutomationError(
+                    f"Drive {drive.upper()} does not exist on this computer{suffix}."
+                ) from exc
         raise AutomationError(
             "Folder is missing or cannot be accessed with your Windows permissions."
         ) from exc

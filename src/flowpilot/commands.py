@@ -14,10 +14,22 @@ from .models import AutomationError, Intent, Plan
 DIRECT_KINDS = frozenset({"open_app", "open_path", "open_location", "open_media", "find_local",
                           "quit_app", "close_window", "focus_window",
                           "minimize_window", "maximize_window", "restore_window",
-                          "browse", "web_search", "scroll",
+                          "volume", "mute", "settings", "mkdir", "screenshot", "wait",
+                          "list_apps", "list_windows", "list_controls", "refresh_apps",
+                          "browser_mode", "browse", "web_search", "scroll",
                           "browser_click", "browser_fill", "browser_result"})
+# Only observable/idempotent state-establishing steps may execute as a leading
+# direct_prefix before the whole original goal is handed to the planner; side-effect
+# or non-observable steps (mute, volume, screenshot, wait, mkdir) would otherwise
+# risk replay or block TaskProgress.
+_PREFIX_SAFE_KINDS = frozenset({"open_app", "open_path", "open_location", "open_media", "find_local",
+                                "quit_app", "close_window", "focus_window",
+                                "minimize_window", "maximize_window", "restore_window",
+                                "browse", "web_search", "scroll",
+                                "browser_click", "browser_fill", "browser_result"})
 _APP_RESOLVING = frozenset({"open_app", "quit_app", "close_window", "focus_window",
                             "minimize_window", "maximize_window", "restore_window"})
+_KNOWN_FOLDER_HEADS = frozenset({"documents", "downloads", "desktop", "pictures", "videos", "music"})
 
 
 def _parsed_steps(command):
@@ -30,12 +42,18 @@ def _parsed_steps(command):
     return plan.steps
 
 
-def _directable(step, catalog):
-    if step.kind not in DIRECT_KINDS:
+def _directable(step, catalog, *, for_prefix=False):
+    allowed = _PREFIX_SAFE_KINDS if for_prefix else DIRECT_KINDS
+    if step.kind not in allowed:
         return False
     if step.kind in _APP_RESOLVING:
         name = step.args.get("app") if "app" in step.args else step.args.get("target")
         if len(catalog.exact(name or "")) != 1:
+            return False
+    if step.kind == "mkdir":
+        raw = str(step.args.get("path", "")).strip().replace("\\", "/")
+        head = raw.split("/", 1)[0].casefold()
+        if not (re.match(r"^[A-Za-z]:/", raw) or head in _KNOWN_FOLDER_HEADS):
             return False
     return True
 
@@ -64,7 +82,7 @@ def direct_prefix(context, catalog):
             steps = CommandParser().parse(part).steps
         except (ParseError, ValueError, AutomationError):
             break
-        if not steps or not all(_directable(step, catalog) for step in steps):
+        if not steps or not all(_directable(step, catalog, for_prefix=True) for step in steps):
             break
         prefix.extend(steps)
     if not prefix or len(prefix) == len(parts):

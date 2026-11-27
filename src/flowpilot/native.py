@@ -907,10 +907,83 @@ class NativeDesktop:
                     return c
         raise StaleBinding("Control changed after selection; a fresh binding is required.")
 
+    def _focused_uia_control(self, hwnd):
+        """O(1) UIA GetFocusedElement lookup strictly verified to belong to target hwnd."""
+        gui = getattr(self, "gui", None)
+        desktop = getattr(self, "desktop", None)
+        if not hasattr(desktop, "window") or not hasattr(gui, "GetAncestor") or not hasattr(gui, "GetForegroundWindow"):
+            return None
+        try:
+            if gui.GetForegroundWindow() != hwnd:
+                return None
+            from pywinauto.controls.uiawrapper import UIAWrapper
+            from pywinauto.uia_defines import IUIA
+            from pywinauto.uia_element_info import UIAElementInfo
+
+            iuia = IUIA().iuia
+            element = iuia.GetFocusedElement()
+            if element is None:
+                return None
+            # Walk UIA ancestors until an owning Win32 HWND is found; never trust
+            # PID alone because one process can own multiple windows or dialogs.
+            walker = iuia.ControlViewWalker
+            node = element
+            owned = False
+            for _ in range(32):
+                if node is None:
+                    break
+                native_hwnd = int(node.CurrentNativeWindowHandle or 0)
+                if native_hwnd:
+                    if native_hwnd == hwnd or gui.GetAncestor(native_hwnd, 2) == hwnd:
+                        owned = True
+                    break
+                node = walker.GetParentElement(node)
+            if not owned:
+                return None
+            wrapper = UIAWrapper(UIAElementInfo(element))
+            if wrapper.is_visible() and wrapper.is_enabled():
+                return wrapper
+        except Exception:
+            return None
+        return None
+
+    def _typed_descendants(self, window, control_types=(), limit=5000):
+        if control_types:
+            found = []
+            seen = set()
+            supported = True
+            for control_type in control_types:
+                try:
+                    batch = window.descendants(control_type=control_type)
+                except TypeError:
+                    supported = False
+                    break
+                for item in batch:
+                    info = getattr(item, "element_info", None)
+                    rid = tuple(getattr(info, "runtime_id", None) or ()) if info is not None else ()
+                    key = rid or id(item)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    found.append(item)
+                    if len(found) >= limit:
+                        return found
+            if supported:
+                return found
+        return list(self.bounded_descendants(window, limit=limit))
+
     def editor(self, hwnd):
+        focused = self._focused_uia_control(hwnd)
+        if focused is not None and getattr(focused.element_info, "control_type", "") in ("Edit", "Document"):
+            try:
+                read_only = bool(focused.iface_value.CurrentIsReadOnly)
+            except Exception:
+                read_only = False
+            if not read_only and "password" not in getattr(focused.element_info, "class_name", "").lower():
+                return focused
         window = self.desktop.window(handle=hwnd).wrapper_object()
         matches = []
-        for e in window.descendants()[:500]:
+        for e in self._typed_descendants(window, ("Edit", "Document")):
             if e.element_info.control_type in ("Edit", "Document") and e.is_visible() and e.is_enabled():
                 try:
                     if e.iface_value.CurrentIsReadOnly:
@@ -950,7 +1023,9 @@ class NativeDesktop:
 
     def bound_editor(self, hwnd, metadata):
         window = self.desktop.window(handle=hwnd).wrapper_object()
-        for editor in [window, *window.descendants()]:
+        target_type = metadata.get("type")
+        candidates = [window, *self._typed_descendants(window, (target_type,) if target_type else ())]
+        for editor in candidates:
             if (
                 getattr(editor, "element_info", None) is not None
                 and list(editor.element_info.runtime_id or ()) == metadata["runtime_id"]
@@ -963,8 +1038,12 @@ class NativeDesktop:
         raise AutomationError("Approved text field changed; submit the command again.")
 
     def focused_control(self, hwnd):
+        focused = self._focused_uia_control(hwnd)
+        if focused is not None:
+            self.check_password(focused)
+            return focused
         window = self.desktop.window(handle=hwnd).wrapper_object()
-        for control in [window, *window.descendants()]:
+        for control in [window, *self.bounded_descendants(window)]:
             if control.has_keyboard_focus() and control.is_visible() and control.is_enabled():
                 self.check_password(control)
                 return control

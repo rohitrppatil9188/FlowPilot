@@ -77,9 +77,10 @@ def browser_steps(command):
         source = command[start:end].strip(" ,")
         if not source:
             continue
-        text = re.sub(r"^(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\s*[:,]?\s*", "", source, flags=re.I)
+        text = re.sub(r"^(?:please\s+|can you\s+|could you\s+)", "", source, flags=re.I)
+        text = re.sub(r"^(?:(?:in|on)\s+)?(?:the\s+)?(?:browser|chrome)\s*[:,]?\s*", "", text, flags=re.I)
         text = re.sub(r"^(?:please\s+|can you\s+|could you\s+)", "", text, flags=re.I)
-        if re.fullmatch(r"(?:open|start|launch)(?:\s+(?:the|a))?\s+(?:chrome|browser|google chrome)", text, re.I) or not text:
+        if re.fullmatch(r"(?:open|start|launch|use)(?:\s+(?:the|a))?\s+(?:chrome|browser|google chrome)", text, re.I) or not text:
             step = BrowserStep(source, "launch")
         elif re.search(r"\b(?:new|another)\s+tab\b", text, re.I):
             step = BrowserStep(source, "new_tab")

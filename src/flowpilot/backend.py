@@ -101,8 +101,8 @@ class WindowsBackend:
                 "owner_pid": os.getpid()}, cancel=self.candidate_cancel)
             observation = Observation(**snapshot)
             # Shell COM belongs to this STA caller, never the isolated UIA MTA.
-            # Merge its role/location evidence only across identical snapshots.
-            observation.windows = self.merge_shell_metadata(observation.windows, self.native.windows())
+            # Merge its role/location evidence directly without re-enumerating every desktop window.
+            observation.windows = self._merge_sta_shell_windows(observation.windows)
             observation.windows = [self.native.with_launch_identity(window) for window in observation.windows]
             observation.uia_generation = helper.generation
             self.native.target = observation.foreground
@@ -127,6 +127,38 @@ class WindowsBackend:
             match = current.get(window["hwnd"])
             if match and all(match.get(key) == window.get(key) for key in ("pid", "title", "class_name")):
                 window = {**window, **{key: match[key] for key in ("shell_folder", "folder_path") if key in match}}
+            merged.append(window)
+        return merged
+
+    def _merge_sta_shell_windows(self, observed):
+        if not observed:
+            return observed
+        gui = getattr(self.native, "gui", None)
+        if gui is None:
+            return observed
+        import win32process
+
+        from .native import same_executable, shell_folder_windows
+
+        shell_windows = shell_folder_windows()
+        if not shell_windows:
+            return observed
+        merged = []
+        for window in observed:
+            hwnd = window.get("hwnd")
+            shell_window = shell_windows.get(hwnd)
+            if shell_window and same_executable(window.get("executable"), shell_window.get("executable")):
+                try:
+                    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+                    class_name = gui.GetClassName(hwnd) if hasattr(gui, "GetClassName") else ""
+                    if (
+                        pid == window.get("pid")
+                        and class_name == window.get("class_name")
+                        and gui.GetWindowText(hwnd) == window.get("title")
+                    ):
+                        window = {**window, "shell_folder": True, "folder_path": shell_window["path"]}
+                except Exception:
+                    pass
             merged.append(window)
         return merged
 
@@ -167,9 +199,62 @@ class WindowsBackend:
             self._active_browser = None
         self.native.target = hwnd
 
+    _NO_OBSERVATION_STEPS = frozenset({
+        "open_app", "open_path", "open_location", "open_media", "find_local",
+        "volume", "mute", "settings", "mkdir", "copy", "move", "rename", "delete",
+        "wait", "wait_file", "screenshot", "browser_mode", "list_apps", "list_windows",
+        "list_controls", "refresh_apps",
+    })
+    _WINDOW_ONLY_STEPS = frozenset({
+        "quit_app", "close_window", "focus_window", "minimize_window",
+        "maximize_window", "restore_window",
+    })
+
     def observe_for(self, step):
         from .native_operations import OPERATIONS
 
+        if step.kind in self._NO_OBSERVATION_STEPS:
+            return Observation()
+        if step.kind in self._WINDOW_ONLY_STEPS:
+            from .native import CONTROLLER_HOSTS
+
+            wins = [w for w in self.native.windows() if w.get("process", "").casefold() not in CONTROLLER_HOSTS]
+            gui = self.native.gui
+            hwnd = self.native.target or gui.GetForegroundWindow()
+            if hwnd and not gui.IsWindow(hwnd):
+                self.native.target = 0
+                hwnd = gui.GetForegroundWindow()
+            pending = getattr(self.native, "_launch_pending_app", None)
+            if pending is not None:
+                current = next((w for w in wins if w["hwnd"] == hwnd), None)
+                foreground = gui.GetForegroundWindow()
+                replacement = next((w for w in wins if w["hwnd"] == foreground
+                                    and window_is_main(w)
+                                    and window_matches_app(pending, w)), None)
+                if current is not None and not window_matches_app(pending, current):
+                    self.native._launch_pending_app = None
+                elif replacement is not None:
+                    hwnd = self.native.target = replacement["hwnd"]
+                    self.native._app_windows = {**getattr(self.native, "_app_windows", {}), pending.id: hwnd}
+            if hasattr(self.native, "foreground_dialog") and hwnd:
+                dialog = self.native.foreground_dialog(hwnd)
+                if dialog:
+                    hwnd = self.native.target = dialog
+            title = ""
+            if hwnd:
+                try:
+                    if hasattr(self.native, "ensure_safe"):
+                        self.native.ensure_safe(hwnd)
+                    title = gui.GetWindowText(hwnd)
+                except Exception:
+                    hwnd = 0
+                    title = ""
+            return Observation(
+                foreground=hwnd,
+                title=title,
+                windows=wins,
+                target_focused=bool(hwnd and gui.GetForegroundWindow() == hwnd),
+            )
         if step.kind in OPERATIONS:
             return self.observe(query=step.args.get("label", ""))
         if step.kind in ("browser_fill", "browser_click", "browser_result", "browse", "web_search") or step.kind == "type_text" and getattr(self, "_active_browser", None) == ("managed", 0):

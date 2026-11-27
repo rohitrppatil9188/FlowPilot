@@ -31,8 +31,18 @@ def _normalize(value):
 
 # Spoken names for canonical Windows surfaces map to the discovered catalog name.
 # Resolution still requires the real installed entry and its fresh identity checks.
-_CANONICAL_NAMES = {"file manager": "file explorer", "browser": "google chrome",
-                    "a browser": "google chrome", "the browser": "google chrome"}
+_CANONICAL_NAMES = {"file manager": "file explorer"}
+_BROWSER_SPOKEN = frozenset({"browser", "a browser", "the browser", "web browser"})
+_KNOWN_BROWSER_NAMES = (
+    "google chrome",
+    "microsoft edge",
+    "brave",
+    "mozilla firefox",
+    "firefox",
+    "opera",
+    "vivaldi",
+    "arc",
+)
 
 
 def _unique(values):
@@ -123,6 +133,26 @@ def folder_handler_executable():
         # ASSOCSTR_EXECUTABLE returns an executable path rather than command text.
         return _existing_path(buffer.value, ".exe") if query(
             0, 2, "Folder", "open", buffer, ctypes.byref(size)) == 0 else ""
+    except (OSError, AttributeError, ValueError):
+        return ""
+
+
+def default_browser_executable():
+    """Read Windows' registered HTTPS default browser executable, or empty if unavailable."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        query = ctypes.WinDLL("shlwapi").AssocQueryStringW
+        query.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                          wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        query.restype = wintypes.LONG
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        return _existing_path(buffer.value, ".exe") if query(
+            0, 2, "https", "open", buffer, ctypes.byref(size)) == 0 else ""
     except (OSError, AttributeError, ValueError):
         return ""
 
@@ -351,11 +381,36 @@ class AppCatalog:
     def __init__(self, discover: Callable[[], Iterable[InstalledApp]] | None = None):
         self._discover = discover
         self._apps = None
+        self._index = None
+        self._exact_map = None
+        self._collapsed_map = None
 
     def _load(self):
         if self._apps is None:
-            self._apps = tuple(_deduplicate((self._discover or discover_installed_apps)()))
+            apps = tuple(_deduplicate((self._discover or discover_installed_apps)()))
+            index = []
+            exact_map: dict[str, list[InstalledApp]] = {}
+            collapsed_map: dict[str, list[InstalledApp]] = {}
+            for app in apps:
+                norm_name = _normalize(app.name)
+                labels = tuple(dict.fromkeys((norm_name, *(_normalize(a) for a in app.aliases))))
+                label_set = frozenset(label for label in labels if label)
+                collapsed_set = frozenset(self._collapsed(label) for label in label_set)
+                word_lists = tuple(tuple(label.split()) for label in labels if label)
+                index.append((app, norm_name, labels, label_set, collapsed_set, word_lists))
+                for label in label_set:
+                    exact_map.setdefault(label, []).append(app)
+                for collapsed in collapsed_set:
+                    collapsed_map.setdefault(collapsed, []).append(app)
+            self._index = tuple(index)
+            self._exact_map = {k: tuple(v) for k, v in exact_map.items()}
+            self._collapsed_map = {k: tuple(v) for k, v in collapsed_map.items()}
+            self._apps = apps
         return self._apps
+
+    def _entries(self):
+        self._load()
+        return self._index
 
     def snapshot(self) -> tuple[InstalledApp, ...]:
         """Return all cached immutable launch records, without name-match limits.
@@ -367,6 +422,9 @@ class AppCatalog:
 
     def refresh(self):
         self._apps = None
+        self._index = None
+        self._exact_map = None
+        self._collapsed_map = None
         return list(self._load())
 
     def names(self):
@@ -378,19 +436,57 @@ class AppCatalog:
         # heard as "GrokBot"); space-insensitive comparison rescues exactly that.
         return value.replace(" ", "")
 
+    @staticmethod
+    def _is_hosted_app(app):
+        """Exclude Chromium/Edge PWAs and --app= shortcuts from generic browser resolution."""
+        if "._crx." in app.target.casefold():
+            return True
+        if app.arguments:
+            return True
+        return bool(app.shortcut and app.shortcut.arguments)
+
+    def _resolve_browser(self, entries):
+        """Resolve generic spoken 'browser' to the laptop's default or first installed browser."""
+        default_exe = default_browser_executable()
+        if default_exe:
+            target_key = _path_key(default_exe)
+            matched = [
+                (app, label_set) for app, _, _, label_set, _, _ in entries
+                if not self._is_hosted_app(app) and (
+                    (app.executable and _path_key(app.executable) == target_key)
+                    or (app.shortcut and app.shortcut.target and _path_key(app.shortcut.target) == target_key)
+                    or (app.kind == "exe" and app.target and _path_key(app.target) == target_key)
+                )
+            ]
+            if matched:
+                # Prefer recognized browser display names over arbitrary wrappers sharing the exe.
+                known = [app for app, labels in matched if any(name in labels for name in _KNOWN_BROWSER_NAMES)]
+                return [known[0]] if known else [matched[0][0]]
+        for candidate_name in _KNOWN_BROWSER_NAMES:
+            matched = [
+                app for app, _, _, label_set, _, _ in entries
+                if candidate_name in label_set and not self._is_hosted_app(app)
+            ]
+            if matched:
+                return matched[:1]
+        return []
+
     def exact(self, query):
         """Executable resolution uses only discovered names and metadata aliases."""
         if not isinstance(query, str) or len(query) > 200 or re.search(r"[;&|<>`$\\/\x00-\x1f]", query):
             return []
         normalized = _normalize(query)
+        if not normalized:
+            return []
+        entries = self._entries()
+        if normalized in _BROWSER_SPOKEN:
+            return self._resolve_browser(entries)
         canonical = _CANONICAL_NAMES.get(normalized, normalized)
-        matches = [app for app in self._load() if canonical and canonical in {
-            _normalize(app.name), *(_normalize(alias) for alias in app.aliases)}]
-        if matches or not canonical:
-            return matches
+        matches = self._exact_map.get(canonical)
+        if matches:
+            return list(matches)
         collapsed = self._collapsed(canonical)
-        return [app for app in self._load() if collapsed and self._collapsed(_normalize(app.name)) == collapsed
-                or any(self._collapsed(_normalize(alias)) == collapsed for alias in app.aliases)]
+        return list(self._collapsed_map.get(collapsed, ())) if collapsed else []
 
     def search(self, query):
         if not isinstance(query, str) or len(query) > 200 or re.search(r"[;&|<>`$\\/\x00-\x1f]", query):
@@ -398,36 +494,39 @@ class AppCatalog:
         normalized = _normalize(query)
         if not normalized:
             return []
-        normalized = _CANONICAL_NAMES.get(normalized, normalized)
-        apps = self._load()
+        entries = self._entries()
         while normalized:
+            if normalized in _BROWSER_SPOKEN:
+                found = self._resolve_browser(entries)
+                if found:
+                    return found
+            canonical = _CANONICAL_NAMES.get(normalized, normalized)
             exact, partial = [], []
-            tokens = normalized.split()
-            collapsed = self._collapsed(normalized)
-            for app in apps:
-                labels = [_normalize(app.name), *(_normalize(a) for a in app.aliases)]
-                if normalized in labels or collapsed in (self._collapsed(label) for label in labels):
+            tokens = canonical.split()
+            collapsed = self._collapsed(canonical)
+            for app, norm_name, _, label_set, collapsed_set, word_lists in entries:
+                if canonical in label_set or collapsed in collapsed_set:
                     exact.append(app)
                     continue
-                for label in labels:
-                    words = label.split()
+                for words in word_lists:
                     if all(
                         any(token == word or len(token) >= 3 and word.startswith(token) for word in words)
                         for token in tokens
                     ):
-                        partial.append((len(words) - len(tokens), app))
+                        partial.append((len(words) - len(tokens), norm_name, app))
                         break
             # Full names and token matches win before generic speech qualifiers.
             if exact:
                 return exact[:MAX_MATCHES]
             if partial:
                 return [
-                    app for _, app in sorted(partial, key=lambda item: (item[0], _normalize(item[1].name)))
+                    app for _, _, app in sorted(partial, key=lambda item: (item[0], item[1]))
                 ][:MAX_MATCHES]
-            if tokens[-1] in _TRAILING_QUALIFIERS:
-                normalized = " ".join(tokens[:-1])
-            elif tokens[0] == "the" and len(tokens) > 1:
-                normalized = " ".join(tokens[1:])
+            raw_tokens = normalized.split()
+            if raw_tokens[-1] in _TRAILING_QUALIFIERS:
+                normalized = " ".join(raw_tokens[:-1])
+            elif raw_tokens[0] == "the" and len(raw_tokens) > 1:
+                normalized = " ".join(raw_tokens[1:])
             else:
                 break
         return []
@@ -476,6 +575,9 @@ class AppCatalog:
         # Selection may refresh once; the old action is always refused. Never
         # replace its identity or replay it after a dispatch may have occurred.
         self._apps = None
+        self._index = None
+        self._exact_map = None
+        self._collapsed_map = None
         raise StaleBinding(message)
 
     def launch(self, app, project=None):

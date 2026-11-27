@@ -62,25 +62,66 @@ class BrowserTools:
         from playwright.sync_api import sync_playwright
 
         self.playwright = sync_playwright().start()
-        try:
-            self.context = self.playwright.chromium.launch_persistent_context(
-                str(self.runtime / self.profile_name),
-                **({"channel": self.channel} if self.channel else {}),
-                headless=self.headless,
-                accept_downloads=False,
-                viewport={"width": 1200, "height": 800},
+        requested_channel = self.channel
+        channels = [requested_channel]
+        if requested_channel == "chrome":
+            channels.extend(["msedge", None])
+        elif requested_channel:
+            channels.append(None)
+        last_error = None
+        last_missing = False
+        for candidate in channels:
+            profile_dir = (
+                self.profile_name
+                if candidate == requested_channel
+                else f"{self.profile_name}-{candidate or 'chromium'}"
             )
-            self.context.set_default_timeout(5000)
-            self.context.on("response", self._record_navigation_response)
-            self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
-        except Exception:
-            self.playwright.stop()
-            self.playwright = None
-            raise AutomationError(
-                "Google Chrome could not start with FlowPilot's dedicated profile. Close another FlowPilot browser instance."
-                if self.channel == "chrome" else
-                "Managed browser launch failed. Run: python -m playwright install chromium"
-            ) from None
+            context = None
+            try:
+                context = self.playwright.chromium.launch_persistent_context(
+                    str(self.runtime / profile_dir),
+                    **({"channel": candidate} if candidate else {}),
+                    headless=self.headless,
+                    accept_downloads=False,
+                    viewport={"width": 1200, "height": 800},
+                )
+                context.set_default_timeout(5000)
+                context.on("response", self._record_navigation_response)
+                page = context.pages[0] if context.pages else context.new_page()
+                self.context = context
+                self.page = page
+                self.channel = candidate
+                return
+            except Exception as exc:
+                if context is not None:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+                last_error = exc
+                message = str(exc).lower()
+                # Only fall back to another installed/bundled browser when the requested
+                # channel is genuinely missing; never bypass a profile lock or crash loop.
+                last_missing = any(
+                    token in message
+                    for token in (
+                        "not found",
+                        "does not exist",
+                        "doesn't exist",
+                        "not installed",
+                        "distribution",
+                        "cannot find",
+                    )
+                )
+                if not last_missing:
+                    break
+        self.playwright.stop()
+        self.playwright = None
+        raise AutomationError(
+            "Google Chrome could not start with FlowPilot's dedicated profile. Close another FlowPilot browser instance."
+            if requested_channel == "chrome" and not last_missing else
+            "Managed browser launch failed. Run: python -m playwright install chromium"
+        ) from last_error
 
     @staticmethod
     def _cancel(cancel):

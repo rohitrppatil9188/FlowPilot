@@ -6,7 +6,7 @@ import platform
 import threading
 from dataclasses import replace
 
-from .commands import prepare_command, resolve_command
+from .commands import direct_prefix, prepare_command, resolve_command
 from .config import Config
 from .models import Action, Observation, Plan
 from .policy import review_arguments
@@ -27,8 +27,10 @@ def diagnose(config, live=False):
         "project_exists": os.path.isdir(config.project),
         "write_roots": [str(p) for p in config.file_roots],
     }
+    from .navigation import local_drives
     from .vision import Vision
 
+    checks["available_drives"] = list(local_drives())
     checks["ocr_available"] = Vision(config.tesseract).available
     checks["planner_provider"] = "none" if config.browser_only else config.planner_provider
     checks["planner_authentication"] = "not checked"
@@ -147,12 +149,19 @@ def main():
 
         codex = None
         try:
-            from .browser_agent import JevBrowserRunner, browser_task
+            from .browser_agent import JevBrowserRunner
 
-            if browser_task(args.command, browser_only=config.browser_only):
-                JevBrowserRunner(backend.browser, selector, confirm=confirm,
-                    require_approval=config.require_approval, emit=lambda e: print(json.dumps(e)),
-                    search_template=config.browser_search_template).run(args.command, threading.Event())
+            browser_runner = JevBrowserRunner(
+                backend.browser, selector, confirm=confirm,
+                require_approval=config.require_approval, emit=lambda e: print(json.dumps(e)),
+                search_template=config.browser_search_template,
+            )
+            if not args.resume_task and browser_runner.accepts(
+                args.command,
+                browser_only=config.browser_only,
+                native_preferred=getattr(backend, "browser_mode", "auto") == "native",
+            ):
+                browser_runner.run(args.command, threading.Event())
                 return
             command = resolve_command(prepare_command(args.command), backend.apps)
             if not isinstance(command, Plan) and config.planner_provider in ("codex", "antigravity"):
@@ -163,6 +172,12 @@ def main():
                     raise RuntimeError("Cross-run resume requires an exact precise command.")
                 def emit(event):
                     print(json.dumps(event))
+                prefix = direct_prefix(command, backend.apps)
+                if prefix is not None:
+                    Engine(backend, selector, confirm, emit,
+                           require_approval=config.require_approval).run(prefix, threading.Event())
+                    emit({"status": "direct_prefix", "detail": "Ran " + str(len(prefix.steps))
+                          + " exact leading step(s) locally; the planner continues the rest"})
                 codex = native_dispatcher(PlannerRuntime(backend, selector, confirm, emit,
                     require_approval=config.require_approval), config)
                 codex.run(command.command, threading.Event())

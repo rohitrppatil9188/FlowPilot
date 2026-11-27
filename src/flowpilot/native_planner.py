@@ -125,13 +125,18 @@ class FlowPilotToolSession:
         entries = relevant_apps(snapshot, self.goal)
         from .jev import redact_request
         from .models import Action
+        from .navigation import local_drives
 
         context = self.runtime.session.context
         private = Action("private", "wait", {"_goal_payloads": context.payloads}, "Local literals")
-        return redact_request({"original_goal": context.public_goal, "progress": reply["progress"],
-                "installed_apps": [{"name": app.name, "kind": app.kind} for app in entries],
-                "installed_apps_total": len(snapshot),
-                "generic_operations": TOOLS, "outcome_kinds": sorted(LOCAL_OUTCOME_KINDS)}, [private])
+        payload = {"original_goal": context.public_goal, "progress": reply["progress"],
+                   "installed_apps": [{"name": app.name, "kind": app.kind} for app in entries],
+                   "installed_apps_total": len(snapshot),
+                   "generic_operations": TOOLS, "outcome_kinds": sorted(LOCAL_OUTCOME_KINDS)}
+        drives = local_drives()
+        if drives:
+            payload["available_drives"] = list(drives)
+        return redact_request(payload, [private])
 
     def _export(self, value):
         from .evidence import clip_metadata
@@ -256,6 +261,30 @@ class FlowPilotToolSession:
                     pass  # Keep the rejection if a new read is unavailable; no input is retried.
             return self._export(response)
 
+    def seed_observation(self, app_name=None):
+        """Read-only initial observation strictly for an app explicitly named in the goal."""
+        if not self.identity or not self.runtime.session:
+            return None
+        if app_name is None:
+            from .goals import scoped_apps
+
+            snapshot = tuple(self.runtime.backend.apps.snapshot())
+            mentioned = scoped_apps(self.runtime.session.context, snapshot)
+            if len(mentioned) != 1:
+                return None
+            app_name = mentioned[0].name
+        try:
+            reply = self.runtime.handle(
+                {"op": "observe", "session": self.identity, "app": app_name, "query": ""},
+                self.cancel,
+            )
+        except Cancelled:
+            raise
+        except Exception:
+            return None
+        exported = self._export(reply)
+        return exported if isinstance(exported, dict) and exported.get("snapshot") else None
+
     def close(self):
         if self.runtime.session and self.runtime.session.id == self.identity:
             self.runtime.session = None
@@ -275,6 +304,21 @@ class CodexNativeClient(CodexPlannerClient):
         if not isinstance(self.thread_id, str) or not self.thread_id:
             raise AutomationError("Native Codex session registration failed.")
 
+    @staticmethod
+    def _seeded_state(state, control):
+        if not isinstance(state, dict) or not callable(getattr(control, "seed_observation", None)):
+            return state
+        observed = control.seed_observation()
+        if not observed:
+            return state
+        return {
+            **state,
+            "initial_observation": observed,
+            "note": "An initial read-only observation of the mentioned app is attached for context. "
+                    "When calling flowpilot_interpret, pass app to refresh the active snapshot before "
+                    "flowpilot_choose_and_execute.",
+        }
+
     def drive(self, state, control, cancel):
         last_result = time.perf_counter()
 
@@ -290,10 +334,11 @@ class CodexNativeClient(CodexPlannerClient):
             return result
 
         self.rpc.bind_tools(self.thread_id, _TOOL_FIELDS, handle)
+        initial_state = self._seeded_state(state, control)
         try:
             for attempt in range(2):
                 checkpoint(cancel)
-                payload = state if attempt == 0 else {"remaining": control.runtime.session.progress.public_state(),
+                payload = initial_state if attempt == 0 else {"remaining": control.runtime.session.progress.public_state(),
                     "instruction": "The original task is unfinished. Continue using the registered FlowPilot tools."}
                 params = {"threadId": self.thread_id, "input": [{"type": "text", "text": json.dumps(payload,
                           ensure_ascii=False, allow_nan=False)}], "summary": "none"}
