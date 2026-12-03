@@ -36,9 +36,8 @@ copies and a file hash inventory preserve the pre-preparation source.
 
 Changes include:
 
-- `LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`,
-  `THIRD_PARTY_NOTICES.md` and `third_party/licenses/`: original-code dual-license
-  scope, official full license texts and available upstream notices.
+- `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `third_party/licenses/`:
+  Apache License 2.0 full text and available upstream notices.
 - `README.md`, public `docs/`, contribution/conduct/security policies, changelog,
   issue/PR templates and release instructions: portable setup and honest limits.
 - `.gitignore`, `.gitattributes`, `.editorconfig`, package metadata,
@@ -195,9 +194,8 @@ The score does not override the remaining private-contact/publication blockers.
 | Sensitive Git history reviewed | PASS | Parent reachable-object review and authorized checkpoint cleanup; isolated release history |
 | Confirmed critical application findings addressed | PASS | Regression-backed privacy/bounds/effect-proof fixes and independent review |
 | Third-party licensing cleared | PASS | PyAutoGUI chain (including MouseInfo GPLv3+ and PyGetWindow) removed and replaced with native Win32 `SendInput` (`win32_input.py`) |
-| Complete MIT text | PASS | LICENSE-MIT and inspected distributions |
-| Complete Apache 2.0 text | PASS | LICENSE-APACHE and inspected distributions |
-| Dual licensing correctly scoped | PASS | LICENSE, metadata, README and third-party exclusions |
+| Complete Apache 2.0 text | PASS | LICENSE and inspected distributions |
+| Licensing correctly scoped | PASS | LICENSE, metadata, README and third-party exclusions |
 | Copyright label correct | PASS | Confirmed name Rohit; no invented identity |
 | Provenance of every generated fragment | NOT VERIFIED | Coding-tool use alone cannot establish this |
 | All required dependency attributions established | PASS | All 34 locked dependencies have verified notices preserved in `third_party/licenses/` |

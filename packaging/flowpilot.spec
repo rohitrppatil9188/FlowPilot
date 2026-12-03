@@ -12,8 +12,6 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(ROOT / "LICENSE"), "."),
-        (str(ROOT / "LICENSE-APACHE"), "."),
-        (str(ROOT / "LICENSE-MIT"), "."),
         (str(ROOT / "NOTICE"), "."),
         (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
     ],

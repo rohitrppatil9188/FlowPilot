@@ -198,7 +198,7 @@ def test_onboarding_wizard_and_settings_dialog_live_tk_flow(tmp_path, monkeypatc
 
 def test_public_packaging_files_and_apache_license_exist():
     repo = Path(__file__).resolve().parents[1]
-    assert (repo / "LICENSE-APACHE").is_file()
+    assert (repo / "LICENSE").is_file()
     assert (repo / "Start FlowPilot.cmd").is_file()
     assert (repo / "packaging" / "flowpilot.spec").is_file()
     assert (repo / "packaging" / "FlowPilot.iss").is_file()
@@ -207,4 +207,6 @@ def test_public_packaging_files_and_apache_license_exist():
     assert "winget" in cmd_text and "setup.ps1" in cmd_text
     readme = (repo / "README.md").read_text(encoding="utf-8")
     assert "Apache License 2.0" in readme and "DPAPI" in readme and "Start FlowPilot.cmd" in readme
-    assert os.path.getsize(repo / "LICENSE-APACHE") > 10000
+    license_text = (repo / "LICENSE").read_text(encoding="utf-8")
+    assert "Apache License" in license_text and "Version 2.0" in license_text
+    assert os.path.getsize(repo / "LICENSE") > 10000
