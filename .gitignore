@@ -22,6 +22,7 @@
 !/src/
 !/tests/
 !/scripts/
+!/packaging/
 !/third_party/
 !/docs/
 /docs/*
