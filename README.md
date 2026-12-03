@@ -86,8 +86,6 @@ Contributions welcome — please read [CONTRIBUTING.md](CONTRIBUTING.md) and [CO
 
 ## License
 
-FlowPilot is open-source software licensed under the **Apache License 2.0** (dual-licensed under **`MIT OR Apache-2.0`** at your choice):
+FlowPilot is open-source software licensed under the **Apache License 2.0**:
 
-- [Apache License 2.0](LICENSE-APACHE)
-- [MIT License](LICENSE-MIT)
-- [License Scope](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+- [Apache License 2.0](LICENSE) · [Notice](NOTICE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)

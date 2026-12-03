@@ -101,7 +101,7 @@ def artifact_findings(path):
         if private_path(name):
             issues.append({"path": name, "rule": "private-artifact-path"})
         issues.extend(findings(content, name))
-    for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+    for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
         if not any(PurePosixPath(member).name == name for member, _ in members):
             issues.append({"path": name, "rule": "missing-artifact-license"})
     return {"artifact": path.name, "files": len(members), "findings": issues}

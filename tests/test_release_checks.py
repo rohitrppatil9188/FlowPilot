@@ -29,7 +29,7 @@ def test_archive_guard_rejects_private_state_even_without_secrets(tmp_path, path
     target = tmp_path / "owned.whl"
     with zipfile.ZipFile(target, "w") as archive:
         archive.writestr(path, "No secret required to make this private")
-        for license_name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+        for license_name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             archive.writestr(license_name, "Owned fixture notice")
     issues = scanner().artifact_findings(target)["findings"]
     assert {"path": path, "rule": "private-artifact-path"} in issues
@@ -41,7 +41,7 @@ def test_example_configuration_is_permitted_but_missing_licenses_fail(tmp_path):
         archive.writestr(".env.example", "TYPESAFE_API_KEY=\n")
     issues = scanner().artifact_findings(target)["findings"]
     assert all(issue["rule"] == "missing-artifact-license" for issue in issues)
-    assert len(issues) == 4
+    assert len(issues) == 3
 
 
 @pytest.mark.parametrize("suffix", [".attacker.test", ":443.attacker.test"])
@@ -58,8 +58,6 @@ def test_source_archive_omits_historical_docs_and_includes_release_material(tmp_
     names = {
         "README.md",
         "LICENSE",
-        "LICENSE-MIT",
-        "LICENSE-APACHE",
         "NOTICE",
         "THIRD_PARTY_NOTICES.md",
         "docs/ARCHITECTURE.md",

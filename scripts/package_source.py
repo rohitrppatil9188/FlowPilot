@@ -14,8 +14,6 @@ ROOT_FILES = (
     ".gitattributes",
     ".editorconfig",
     "LICENSE",
-    "LICENSE-MIT",
-    "LICENSE-APACHE",
     "NOTICE",
     "THIRD_PARTY_NOTICES.md",
     "CONTRIBUTING.md",

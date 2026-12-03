@@ -8,7 +8,7 @@ No public release/support series is established. Source package version 1.2.0 is
 
 ## Private reporting
 
-**Publication gate:** no private reporting channel has been activated for this local repository. Before public release, enable and verify GitHub's **Security → Advisories → Report a vulnerability**, or publish a monitored private security email here. Do not put sensitive reports in public issues, discussions or PRs. Without a private route, withhold exploit/credential details and ask the maintainer for one.
+Report security vulnerabilities privately using GitHub's **Security → Advisories → Report a vulnerability** button on this repository. Do not post sensitive exploit or credential details in public issues, discussions, or pull requests.
 
 Include affected version/commit, Windows/provider/CLI versions, sanitized reproduction or owned fixture, prerequisites, impact and mitigation. Never include live tokens, recordings or third-party personal information. Coordinate disclosure after assessment; agree timelines rather than presuming them.
 

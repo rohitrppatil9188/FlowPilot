@@ -1,4 +1,4 @@
-include README.md LICENSE LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_NOTICES.md
+include README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md
 include CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md
 include pyproject.toml requirements.lock setup.ps1 .env.example
 include Start*.cmd

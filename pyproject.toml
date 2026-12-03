@@ -7,8 +7,8 @@ name = "flowpilot-desktop"
 version = "1.2.0"
 description = "Windows voice command palette with Wispr Flow input and Jev action selection"
 readme = "README.md"
-license = "MIT OR Apache-2.0"
-license-files = ["LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_NOTICES.md", "third_party/licenses/*"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "third_party/licenses/*"]
 authors = [{name = "Rohit"}]
 classifiers = [
   "Development Status :: 3 - Alpha",
