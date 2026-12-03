@@ -43,6 +43,7 @@ def package(root):
         ("src/flowpilot", {".py"}),
         ("tests", {".py"}),
         ("scripts", {".py"}),
+        ("packaging", {".spec", ".iss", ".py", ".md"}),
         (".github", {".md", ".yml", ".yaml"}),
         ("third_party/licenses", None),
     ):

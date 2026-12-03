@@ -1,0 +1,58 @@
+name: Build Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Install locked dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.lock
+          python -m pip install -e ".[dev]" --no-deps
+          python -m pip install pyinstaller==6.13.0
+
+      - name: Run core tests before packaging
+        run: python scripts/check_core.py
+
+      - name: Build FlowPilot bundle with PyInstaller
+        run: pyinstaller --clean --noconfirm packaging/flowpilot.spec
+
+      - name: Build FlowPilot-Setup.exe with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc packaging\FlowPilot.iss
+          if (-not (Test-Path dist\FlowPilot-Setup.exe)) {
+            throw "FlowPilot-Setup.exe was not produced"
+          }
+
+      - name: Upload FlowPilot-Setup.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlowPilot-Setup-Windows-x64
+          path: dist/FlowPilot-Setup.exe
+
+      - name: Attach installer to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/FlowPilot-Setup.exe --generate-notes --title "FlowPilot ${{ github.ref_name }}" || gh release upload "${{ github.ref_name }}" dist/FlowPilot-Setup.exe --clobber

@@ -84,6 +84,9 @@ class Palette:
         self.root.bind("<Control-Return>", lambda event: self.submit())
         self.worker = None
         self.planner_server = None
+        self.tray = None
+        self.onboarding_window = None
+        self.settings_dialog = None
         if start_worker:
             self.worker = threading.Thread(target=self.work, daemon=True, name="FlowPilot-Automation")
             self.worker.start()
@@ -94,6 +97,23 @@ class Palette:
                     lambda job: self.events.put({"status": "planner_request", "job": job}))
         if register_hotkeys:
             self.hotkeys.start()
+        if start_worker and register_hotkeys:
+            from .tray import FlowPilotTray
+            from .user_settings import should_show_onboarding
+
+            self.tray = FlowPilotTray(
+                config.runtime,
+                on_open=lambda: self.root.after(0, lambda: self.consume({"status": "summon", "dictate": False})),
+                on_settings=lambda: self.root.after(0, self.open_settings),
+                on_wizard=lambda: self.root.after(0, self.open_wizard),
+                on_quit=lambda: self.root.after(0, self.close),
+            )
+            self.tray.start()
+            if should_show_onboarding(config):
+                self.root.after(150, self.open_wizard)
+            else:
+                self.root.deiconify()
+                self.root.lift()
         self.root.after(50, self.poll)
         self.entry.focus_set()
 
@@ -215,7 +235,7 @@ class Palette:
         self.status_label.bind("<Configure>", lambda event: self.refresh_status())
         self.refresh_status()
         for column, (name, callback) in enumerate((("Cancel", self.cancel_command), ("Details", self.details),
-                                                  ("Vision…", self.vision_scope)), start=2):
+                                                  ("Settings", self.open_settings), ("Vision…", self.vision_scope)), start=2):
             button = palette_button(footer, name=name, command=callback, background=BG, foreground=MUTED,
                                     hover=HOVER, scale=self.px)
             button.grid(row=0, column=column, padx=(self.px(3), 0))
@@ -228,7 +248,7 @@ class Palette:
             bg=BG,
             font=("Segoe UI", 9),
         )
-        self.hint.grid(row=0, column=5, padx=(self.px(12), 0))
+        self.hint.grid(row=0, column=6, padx=(self.px(12), 0))
 
         def fit_footer(event):
             if event.widget is self.root:
@@ -700,6 +720,40 @@ class Palette:
                 job = self.jobs.get()
                 if job is None:
                     return
+                if isinstance(job, dict) and "_reload_config" in job:
+                    self.config = job["_reload_config"]
+                    if selector:
+                        try:
+                            selector.close()
+                        except Exception:
+                            pass
+                    selector = (
+                        JevSelector(self.config.api_key, self.config.model, self.config.confidence,
+                                    trace=trace.record if trace else None, transport=transport)
+                        if self.config.selector == "jev"
+                        else DeterministicSelector()
+                    )
+                    if vision is not None:
+                        vision.api_key = self.config.api_key
+                        vision.enabled = self.config.vision_enabled
+                    browser_runner.selector = selector
+                    browser_runner.require_approval = self.config.require_approval
+                    bridge.selector = selector
+                    bridge.require_approval = self.config.require_approval
+                    if codex is not None:
+                        try:
+                            codex.close()
+                        except Exception:
+                            pass
+                        codex = None
+                    provider = getattr(self.config, "planner_provider", "none")
+                    if not self.config.browser_only and provider in ("codex", "antigravity"):
+                        from .native_planner import native_dispatcher
+
+                        codex = native_dispatcher(bridge, self.config)
+                    emit({"status": "approval_policy", "required": self.config.require_approval,
+                          "detail": "Settings applied · ready for commands"})
+                    continue
                 if isinstance(job, PlannerJob):
                     try:
                         if job.abandoned.is_set():
@@ -1091,6 +1145,59 @@ class Palette:
         else:
             self.status.set('Review required · say exactly "Approve this action" or "Cancel"')
 
+    def open_wizard(self):
+        if self.closed:
+            return
+        from .onboarding import OnboardingWizard
+
+        if self.onboarding_window is not None and not getattr(self.onboarding_window, "_closed", True):
+            try:
+                self.onboarding_window.window.lift()
+                return
+            except tk.TclError:
+                pass
+        self.onboarding_window = OnboardingWizard(
+            self.root,
+            self.config,
+            on_complete=self.apply_settings,
+            on_try_command=self._run_starter_command,
+            scale=self.px,
+        )
+
+    def open_settings(self):
+        if self.closed:
+            return
+        from .onboarding import SettingsDialog
+
+        if self.settings_dialog is not None and not getattr(self.settings_dialog, "_closed", True):
+            try:
+                self.settings_dialog.window.lift()
+                return
+            except tk.TclError:
+                pass
+        self.settings_dialog = SettingsDialog(
+            self.root,
+            self.config,
+            on_save=self.apply_settings,
+            on_open_wizard=self.open_wizard,
+            scale=self.px,
+        )
+
+    def apply_settings(self, new_config):
+        self.config = new_config
+        if self.worker is not None and self.worker.is_alive():
+            self.jobs.put({"_reload_config": new_config})
+        self.root.deiconify()
+        self.root.lift()
+        self.status.set("Ready · settings saved (press Ctrl+Alt+Space anytime)")
+        self.entry.focus_set()
+
+    def _run_starter_command(self, command_text):
+        self.root.deiconify()
+        self.root.lift()
+        self.entry.set_text(command_text)
+        self.submit()
+
     def help(self):
         self.details_tab(True)
         self.details()
@@ -1100,6 +1207,16 @@ class Palette:
         if self.closed:
             return
         self.closed = True
+        if self.tray:
+            self.tray.close()
+        if self.onboarding_window and not getattr(self.onboarding_window, "_closed", True):
+            try:
+                self.onboarding_window._closed = True
+                self.onboarding_window.window.destroy()
+            except tk.TclError:
+                pass
+        if self.settings_dialog:
+            self.settings_dialog.close()
         if self.planner_server:
             self.planner_server.close()
         self.cancel.set()

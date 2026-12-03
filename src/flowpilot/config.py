@@ -58,6 +58,20 @@ class Config:
         if not explicit_env and (ROOT / "src" / "flowpilot" / "config.py").is_file():
             # Compatibility with existing source installations; never used by a wheel.
             load_dotenv(ROOT.parent / ".env", override=False, encoding="utf-8-sig")
+        # Load private per-user GUI settings & Windows DPAPI-encrypted secrets from
+        # %LOCALAPPDATA%\FlowPilot when not overridden by env vars / explicit test env files.
+        saved_settings = {}
+        saved_api_key = ""
+        saved_planner_key = ""
+        use_user_store = bool(os.getenv("FLOWPILOT_USER_CONFIG_DIR")) or (
+            not explicit_env and not os.getenv("PYTEST_CURRENT_TEST")
+        )
+        if use_user_store:
+            from .user_settings import load_secret, load_user_settings
+
+            saved_settings = load_user_settings()
+            saved_api_key = load_secret("TYPESAFE_API_KEY")
+            saved_planner_key = load_secret("TOKENHARBOR_API_KEY")
         home = Path.home()
         roots = [home / n for n in ["Documents", "Downloads", "Desktop", "Pictures"]]
         roots += [Path(p) for p in os.getenv("FLOWPILOT_FILE_ROOTS", "").split(";") if p]
@@ -74,13 +88,24 @@ class Config:
         # Preserve deliberately selected version IDs and other aliases.
         if model in ("", "jev-latest"):
             model = DEFAULT_JEV_MODEL
-        legacy_planner = os.getenv("FLOWPILOT_PLANNER_ENABLED", "false").lower() in ("true", "1", "yes")
-        provider = os.getenv("FLOWPILOT_PLANNER_PROVIDER", "tokenharbor" if legacy_planner else
-                             "codex" if selector == "jev" else "none").strip().lower()
+        legacy_planner = os.getenv(
+            "FLOWPILOT_PLANNER_ENABLED",
+            "true" if saved_settings.get("planner_enabled") is True else "false",
+        ).lower() in ("true", "1", "yes")
+        default_provider = (
+            saved_settings.get("planner_provider")
+            if isinstance(saved_settings.get("planner_provider"), str)
+            and saved_settings.get("planner_provider") in ("codex", "antigravity", "tokenharbor", "none")
+            else ("tokenharbor" if legacy_planner else "codex" if selector == "jev" else "none")
+        )
+        provider = os.getenv("FLOWPILOT_PLANNER_PROVIDER", default_provider).strip().lower()
         if provider not in ("codex", "antigravity", "tokenharbor", "none"):
             raise ValueError("FLOWPILOT_PLANNER_PROVIDER must be codex, antigravity, tokenharbor or none.")
+        default_browser_only = "true" if saved_settings.get("browser_only") is True else "false"
+        default_vision = "true" if saved_settings.get("vision_enabled") is True else "false"
+        default_approval = "true" if saved_settings.get("require_approval") is True else "false"
         return cls(
-            api_key=os.getenv("TYPESAFE_API_KEY") or os.getenv("JEV_API_KEY", ""),
+            api_key=os.getenv("TYPESAFE_API_KEY") or os.getenv("JEV_API_KEY") or saved_api_key,
             model=model,
             selector=selector,
             confidence=threshold,
@@ -97,7 +122,7 @@ class Config:
             dictate_on_summon=os.getenv("FLOWPILOT_DICTATE_ON_SUMMON", "true").lower()
             in ("true", "1", "yes"),
             workflow_trace=os.getenv("FLOWPILOT_WORKFLOW_TRACE", "false").lower() in ("true", "1", "yes"),
-            planner_key=os.getenv("TOKENHARBOR_API_KEY", ""),
+            planner_key=os.getenv("TOKENHARBOR_API_KEY") or saved_planner_key,
             planner_model=os.getenv("FLOWPILOT_PLANNER_MODEL", "deepseek-v4.1-flash:free"),
             planner_enabled=legacy_planner,
             planner_provider=provider,
@@ -109,7 +134,7 @@ class Config:
             antigravity_model=os.getenv("FLOWPILOT_ANTIGRAVITY_MODEL", "gemini-3.8-flash-high").strip(),
             antigravity_effort=os.getenv("FLOWPILOT_ANTIGRAVITY_EFFORT", "high").strip(),
             antigravity_timeout=max(5.0, min(180.0, float(os.getenv("FLOWPILOT_ANTIGRAVITY_TIMEOUT", "60")))),
-            browser_only=os.getenv("FLOWPILOT_BROWSER_ONLY", "false").lower() in ("true", "1", "yes"),
+            browser_only=os.getenv("FLOWPILOT_BROWSER_ONLY", default_browser_only).lower() in ("true", "1", "yes"),
             browser_channel=os.getenv("FLOWPILOT_BROWSER_CHANNEL", "chrome").strip(),
             browser_mode=(value if (value := os.getenv("FLOWPILOT_BROWSER_MODE", "auto").strip().lower())
                           in ("auto", "native", "managed") else
@@ -118,9 +143,9 @@ class Config:
             dictate_submit=os.getenv("FLOWPILOT_DICTATE_SUBMIT", "true").lower() in ("true", "1", "yes"),
             uia_isolation=os.getenv("FLOWPILOT_UIA_ISOLATION", "true").lower() in ("true", "1", "yes"),
             uia_timeout=max(.2, min(30.0, float(os.getenv("FLOWPILOT_UIA_TIMEOUT", "5")))),
-            vision_enabled=os.getenv("FLOWPILOT_VISION_ENABLED", "false").lower() in ("true", "1", "yes"),
+            vision_enabled=os.getenv("FLOWPILOT_VISION_ENABLED", default_vision).lower() in ("true", "1", "yes"),
             vision_model=os.getenv("FLOWPILOT_VISION_MODEL", DEFAULT_JEV_MODEL),
-            require_approval=os.getenv("FLOWPILOT_REQUIRE_APPROVAL", "false").lower() in ("true", "1", "yes"),
+            require_approval=os.getenv("FLOWPILOT_REQUIRE_APPROVAL", default_approval).lower() in ("true", "1", "yes"),
         )
 
 
