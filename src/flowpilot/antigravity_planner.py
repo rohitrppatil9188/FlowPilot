@@ -211,14 +211,17 @@ class AntigravityPlannerClient:
         # Format correction is before tool dispatch, within the original wait budget.
         deadline = time.monotonic() + self.timeout
         prompt = payload
-        for correction in range(3):
+        for correction in range(2):
             checkpoint(cancel)
             if time.monotonic() >= deadline:
                 raise AutomationError("Antigravity planner timed out; no next action sent or replayed.")
             data = encode({"event": "user", "message": {"content": json.dumps(prompt, ensure_ascii=False,
                                allow_nan=False)}}, 262144)
-            self.process.stdin.write(data)
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write(data)
+                self.process.stdin.flush()
+            except (OSError, ValueError):
+                raise AutomationError("Antigravity CLI connection was lost; no action was replayed.") from None
             while True:
                 value = self._receive(cancel, deadline)
                 update = value.get("step_update", {})

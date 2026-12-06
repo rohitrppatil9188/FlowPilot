@@ -34,7 +34,9 @@ class PathBoundary:
     def _check_windows_path(self, path, *, operation=None, extra_protected=False):
         if os.name == "nt":
             w = PureWindowsPath(path)
-            if w.is_reserved() or any(
+            is_reserved = getattr(os.path, "isreserved", None)
+            reserved = is_reserved(w) if is_reserved is not None else w.is_reserved()
+            if reserved or any(
                 p not in (".", "..")
                 and (":" in p or p.rstrip(" .") != p or any(c in '<>"|?*' or ord(c) < 32 for c in p))
                 for p in w.parts[1:]
