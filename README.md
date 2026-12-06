@@ -4,6 +4,9 @@
 
 Press **`Ctrl + Alt + Space`**, type or dictate what you want (*"reduce the brightness"*, *"open test 3"*, *"go to kimi 3.1 pro benchmarks site"*, *"copy folder notes from Desktop to Documents"*), and FlowPilot verifies every action on your real screen.
 
+https://github.com/user-attachments/assets/812f6191-3fc1-467d-b6fa-9c26bf17194c
+
+
 ---
 
 ## Start in 30 Seconds (Zero Terminal Commands)
