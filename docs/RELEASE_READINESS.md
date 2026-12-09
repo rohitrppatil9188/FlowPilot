@@ -72,8 +72,7 @@ were corrected, but those scripts were not all executed.
 
 ## C. Licensing
 
-The SPDX expression is **MIT OR Apache-2.0**. Recipients may choose either license
-for original FlowPilot material. Complete official texts are included in the
+The SPDX expression is **Apache-2.0** for original FlowPilot material. Complete official texts are included in the
 repository, wheel and source archives. The copyright notice uses **2026 Rohit**,
 the confirmed name; no legal identity or contact was invented.
 

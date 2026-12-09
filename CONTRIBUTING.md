@@ -12,4 +12,4 @@ Use the bug form for sanitized ordinary defects. Propose significant features in
 
 A PR should explain the concrete problem, resulting behavior, actual checks, skipped/live coverage and privacy/permission implications. Maintainer review and required checks are expected before merge. Branch protections remain recommendations until the owner configures them; no automatic merge is promised.
 
-By submitting a contribution, you offer material you have authority to contribute under **MIT OR Apache-2.0**, at the recipient's choice. Preserve third-party notices and identify borrowed/adapted code with its source/license. Do not submit employer/client code without authority. This does not relicense dependencies, models or accounts. No copyright assignment or additional CLA is currently required.
+By submitting a contribution, you offer material you have authority to contribute under **Apache-2.0**. Preserve third-party notices and identify borrowed/adapted code with its source/license. Do not submit employer/client code without authority. This does not relicense dependencies, models or accounts. No copyright assignment or additional CLA is currently required.

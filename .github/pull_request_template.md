@@ -15,4 +15,4 @@ Explain the concrete trigger and change. Link the ordinary issue if applicable.
 - [ ] Exclude credentials, personal logs/profiles and unsanitized screenshots.
 - [ ] Identify borrowed code and preserve its original license/notices.
 
-Contributions are offered under MIT OR Apache-2.0 as described in CONTRIBUTING.md.
+Contributions are offered under Apache-2.0 as described in CONTRIBUTING.md.

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Original FlowPilot material is MIT OR Apache-2.0. Dependencies retain their own terms; the offer does not relicense them. This table records the clean installed locked environment, including development tools, updated 27 November 2026 after replacing PyAutoGUI with FlowPilot's native Win32 `SendInput` adapter (`win32_input.py`). Full available upstream notices are preserved in `third_party/licenses/` and included in source/wheel license metadata. Application artifacts contain FlowPilot and notices; dependencies are installed separately.
+Original FlowPilot material is Apache-2.0. Dependencies retain their own terms; the offer does not relicense them. This table records the clean installed locked environment, including development tools, updated 27 November 2026 after replacing PyAutoGUI with FlowPilot's native Win32 `SendInput` adapter (`win32_input.py`). Full available upstream notices are preserved in `third_party/licenses/` and included in source/wheel license metadata. Application artifacts contain FlowPilot and notices; dependencies are installed separately.
 
 ## Licensing clearance and provenance notes
 
