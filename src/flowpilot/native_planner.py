@@ -430,19 +430,25 @@ class CodexNativeDispatcher:
     def __init__(self, runtime, config, *, client_factory=None):
         self.runtime, self.config, self.client = runtime, config, None
         self.client_factory = client_factory or CodexNativeClient.from_config
+        self._lock = threading.Lock()
 
     def warmup(self, cancel):
-        if self.client is None:
-            self.client = self.client_factory(self.config)
-        self.client.warmup(cancel)
+        with self._lock:
+            if self.client is None:
+                self.client = self.client_factory(self.config)
+            self.client.warmup(cancel)
 
     def run(self, goal, cancel):
-        self.warmup(cancel)
-        return NativeCommandPlanner(self.runtime, self.client).run(goal, cancel)
+        with self._lock:
+            if self.client is None:
+                self.client = self.client_factory(self.config)
+            self.client.warmup(cancel)
+            return NativeCommandPlanner(self.runtime, self.client).run(goal, cancel)
 
     def close(self):
-        if self.client is not None:
-            self.client.close()
+        with self._lock:
+            if self.client is not None:
+                self.client.close()
 
 
 def native_dispatcher(runtime, config):
