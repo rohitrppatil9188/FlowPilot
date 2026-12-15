@@ -217,9 +217,12 @@ class AntigravityPlannerClient:
                 raise AutomationError("Antigravity planner timed out; no next action sent or replayed.")
             data = encode({"event": "user", "message": {"content": json.dumps(prompt, ensure_ascii=False,
                                allow_nan=False)}}, 262144)
+            process = self.process
+            if process is None or getattr(process, "stdin", None) is None:
+                raise AutomationError("Antigravity CLI connection was lost; no action was replayed.")
             try:
-                self.process.stdin.write(data)
-                self.process.stdin.flush()
+                process.stdin.write(data)
+                process.stdin.flush()
             except (OSError, ValueError):
                 raise AutomationError("Antigravity CLI connection was lost; no action was replayed.") from None
             while True:

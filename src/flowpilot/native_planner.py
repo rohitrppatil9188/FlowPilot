@@ -426,29 +426,79 @@ class NativeCommandPlanner:
                                "duration_ms": (time.perf_counter() - started) * 1000})
 
 
+class _CombinedCancel:
+    """Cancel handle that triggers if either the caller cancels or the dispatcher closes."""
+
+    def __init__(self, primary, secondary):
+        self._primary = primary
+        self._secondary = secondary
+
+    def is_set(self):
+        return self._primary.is_set() or self._secondary.is_set()
+
+    def checkpoint(self):
+        if self._secondary.is_set():
+            raise Cancelled("Planner dispatcher was closed.")
+        if hasattr(self._primary, "checkpoint"):
+            self._primary.checkpoint()
+
+
 class CodexNativeDispatcher:
     def __init__(self, runtime, config, *, client_factory=None):
         self.runtime, self.config, self.client = runtime, config, None
         self.client_factory = client_factory or CodexNativeClient.from_config
-        self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._op_lock = threading.Lock()
+        self._closed = threading.Event()
+
+    def _acquire_op(self, cancel):
+        while True:
+            checkpoint(cancel)
+            if self._closed.is_set():
+                raise Cancelled("Planner dispatcher was closed.")
+            if self._op_lock.acquire(timeout=0.05):
+                try:
+                    checkpoint(cancel)
+                    if self._closed.is_set():
+                        raise Cancelled("Planner dispatcher was closed.")
+                except BaseException:
+                    self._op_lock.release()
+                    raise
+                return
+
+    def _ensure_client(self):
+        with self._state_lock:
+            if self._closed.is_set():
+                raise Cancelled("Planner dispatcher was closed.")
+            if self.client is None:
+                self.client = self.client_factory(self.config)
+            return self.client
 
     def warmup(self, cancel):
-        with self._lock:
-            if self.client is None:
-                self.client = self.client_factory(self.config)
-            self.client.warmup(cancel)
+        combined = _CombinedCancel(cancel, self._closed)
+        self._acquire_op(combined)
+        try:
+            client = self._ensure_client()
+            client.warmup(combined)
+        finally:
+            self._op_lock.release()
 
     def run(self, goal, cancel):
-        with self._lock:
-            if self.client is None:
-                self.client = self.client_factory(self.config)
-            self.client.warmup(cancel)
-            return NativeCommandPlanner(self.runtime, self.client).run(goal, cancel)
+        combined = _CombinedCancel(cancel, self._closed)
+        self._acquire_op(combined)
+        try:
+            client = self._ensure_client()
+            client.warmup(combined)
+            return NativeCommandPlanner(self.runtime, client).run(goal, combined)
+        finally:
+            self._op_lock.release()
 
     def close(self):
-        with self._lock:
-            if self.client is not None:
-                self.client.close()
+        self._closed.set()
+        with self._state_lock:
+            client, self.client = self.client, None
+        if client is not None:
+            client.close()
 
 
 def native_dispatcher(runtime, config):
