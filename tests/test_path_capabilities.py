@@ -164,6 +164,22 @@ def test_grants_reject_windows_reserved_names_and_streams(tmp_path, leaf):
         PathBoundary([]).authorize_mkdir(tmp_path / leaf, task_id="task-one")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows path rules")
+def test_windows_path_check_uses_os_path_isreserved_when_available(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_isreserved(value):
+        seen.append(str(value))
+        return os.path.basename(str(value)).upper().split(".")[0] == "CON"
+
+    monkeypatch.setattr(os.path, "isreserved", fake_isreserved, raising=False)
+    with pytest.raises(PermissionError):
+        PathBoundary([]).authorize_mkdir(tmp_path / "CON.txt", task_id="task-one")
+    assert seen
+    grant = PathBoundary([]).authorize_mkdir(tmp_path / "safe_folder", task_id="task-one")
+    assert grant.path == (tmp_path / "safe_folder").resolve()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows protected directories")
 def test_grants_cannot_bypass_windows_protected_directory_policy(tmp_path, monkeypatch):
     protected = tmp_path / "fake windows"

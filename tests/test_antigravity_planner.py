@@ -271,3 +271,124 @@ def test_first_observation_is_seeded_locally_to_save_a_model_turn(tmp_path):
         assert client._seeded_feedback({"installed_apps": []}, control) == {"installed_apps": []}
     finally:
         control.close()
+
+
+def test_prompt_reports_automation_error_when_stdin_breaks(tmp_path):
+    from types import SimpleNamespace
+
+    class BrokenStdin:
+        def write(self, data):
+            raise BrokenPipeError("pipe closed")
+
+        def flush(self):
+            pass
+
+    client = module().AntigravityPlannerClient(["agy-fixture"], workspace=tmp_path, timeout=2)
+    client.process = SimpleNamespace(stdin=BrokenStdin())
+    with pytest.raises(AutomationError, match="connection was lost"):
+        client._prompt({"task": "x"}, threading.Event())
+
+
+def test_dispatcher_serializes_concurrent_warmup(tmp_path):
+    from flowpilot.native_planner import CodexNativeDispatcher
+
+    created = []
+    active = 0
+    max_concurrent = 0
+    entered = threading.Event()
+
+    class SlowClient:
+        def __init__(self):
+            created.append(self)
+
+        def warmup(self, cancel):
+            nonlocal active, max_concurrent
+            active += 1
+            max_concurrent = max(max_concurrent, active)
+            entered.set()
+            threading.Event().wait(0.05)
+            active -= 1
+
+        def close(self):
+            pass
+
+    dispatcher = CodexNativeDispatcher(None, Config(runtime=tmp_path), client_factory=lambda _cfg: SlowClient())
+    t1 = threading.Thread(target=dispatcher.warmup, args=(threading.Event(),))
+    t1.start()
+    assert entered.wait(1.0)
+    dispatcher.warmup(threading.Event())
+    t1.join(timeout=2.0)
+    assert len(created) == 1
+    assert max_concurrent == 1
+
+
+def test_prompt_reports_automation_error_when_process_is_none(tmp_path):
+    client = module().AntigravityPlannerClient(["agy-fixture"], workspace=tmp_path, timeout=2)
+    client.process = None
+    with pytest.raises(AutomationError, match="connection was lost"):
+        client._prompt({"task": "x"}, threading.Event())
+
+
+def test_dispatcher_run_cancels_promptly_while_waiting_on_slow_warmup(tmp_path):
+    import time
+
+    from flowpilot.native_planner import CodexNativeDispatcher
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class HungWarmupClient:
+        def warmup(self, cancel):
+            entered.set()
+            release.wait(timeout=5.0)
+
+        def close(self):
+            release.set()
+
+    dispatcher = CodexNativeDispatcher(None, Config(runtime=tmp_path), client_factory=lambda _cfg: HungWarmupClient())
+    t1 = threading.Thread(target=dispatcher.warmup, args=(threading.Event(),))
+    t1.start()
+    try:
+        assert entered.wait(1.0)
+        cancel = threading.Event()
+        threading.Timer(0.08, cancel.set).start()
+        started = time.perf_counter()
+        with pytest.raises(Cancelled):
+            dispatcher.run("open notepad", cancel)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 1.0
+    finally:
+        release.set()
+        t1.join(timeout=2.0)
+
+
+def test_dispatcher_close_does_not_block_behind_hung_warmup(tmp_path):
+    import time
+
+    from flowpilot.native_planner import CodexNativeDispatcher
+
+    entered = threading.Event()
+    closed = threading.Event()
+
+    class HungWarmupClient:
+        def warmup(self, cancel):
+            entered.set()
+            while not cancel.is_set() and not closed.is_set():
+                threading.Event().wait(0.02)
+
+        def close(self):
+            closed.set()
+
+    dispatcher = CodexNativeDispatcher(None, Config(runtime=tmp_path), client_factory=lambda _cfg: HungWarmupClient())
+    t1 = threading.Thread(target=dispatcher.warmup, args=(threading.Event(),))
+    t1.start()
+    try:
+        assert entered.wait(1.0)
+        started = time.perf_counter()
+        dispatcher.close()
+        elapsed = time.perf_counter() - started
+        assert elapsed < 1.0
+        assert closed.is_set()
+    finally:
+        closed.set()
+        t1.join(timeout=2.0)
